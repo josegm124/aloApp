@@ -1,0 +1,13 @@
+target/
+*.class
+*.jar
+*.log
+.DS_Store
+.idea/
+*.iml
+.vscode/
+node_modules/
+mcp/*/logs/
+# Exports and logs are written to ~/Downloads/prospect-automation by default, but guard against a
+# reconfigured base directory landing inside the repo.
+prospect-automation/

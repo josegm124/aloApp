@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.cead</groupId>
+        <artifactId>alo-app</artifactId>
+        <version>1.0.0</version>
+        <relativePath>../../pom.xml</relativePath>
+    </parent>
+
+    <artifactId>common-mailchimp</artifactId>
+    <packaging>jar</packaging>
+    <name>common-mailchimp</name>
+    <description>
+        Everything Mailchimp-specific: campaign/automation export, the Mailchimp HTTP adapter, and
+        the "import contacts from a spreadsheet into an audience + draft campaign" capability
+        (reads a file already on disk; never calls Lusha or any other provider).
+    </description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.cead</groupId>
+            <artifactId>common-core</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.squareup.okhttp3</groupId>
+            <artifactId>mockwebserver</artifactId>
+            <version>${mockwebserver.version}</version>
+            <scope>test</scope>
+        </dependency>
+
+        <!--
+            Test-only. ContactsWorkbookImportReaderTest round-trips a real Lusha export document
+            (via LushaExportDocumentFactory) to prove the reader matches exactly what Lusha's
+            export side writes: the same guarantee this test provided in the single-module repo.
+            This never reaches production: it is scope=test, so it does not appear on
+            mailchimp-service's runtime classpath and does not affect its dependency-isolation
+            check (see EPCC_PLAN.md Task 16).
+        -->
+        <dependency>
+            <groupId>com.cead</groupId>
+            <artifactId>common-lusha</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

@@ -1,0 +1,63 @@
+spring:
+  application:
+    name: lusha-service
+  jackson:
+    default-property-inclusion: non_null
+  mvc:
+    problemdetails:
+      enabled: false   # GlobalExceptionHandler owns the error shape; no competing RFC-7807 body.
+
+server:
+  port: 8081
+  error:
+    include-stacktrace: never   # A stack trace must never reach the caller.
+    include-message: never
+
+# ---------------------------------------------------------------------------
+# Output files. Shares the same base directory as mailchimp-service on purpose: files this
+# service writes under <base>/lusha/ are what mailchimp-service's "import contacts from file"
+# endpoint reads, so both services must agree on where <base> is. Subdirectories are created on
+# demand.
+# ---------------------------------------------------------------------------
+app:
+  export:
+    base-directory: ${user.home}/Downloads/prospect-automation
+    streaming-row-threshold: 5000
+
+  logging:
+    directory: ${user.home}/Downloads/prospect-automation/logs
+
+  keychain:
+    # Every secret is stored under this Keychain service; see README for the security(1) commands.
+    service-name: prospect-automation
+    lookup-timeout: 10s
+
+  lusha:
+    base-url: https://api.lusha.com
+    connect-timeout: 10s
+    read-timeout: 60s
+    page-size: 50            # Lusha accepts 10..100.
+    max-pages: 20            # Credit guardrail: caps one export at max-pages * page-size results.
+    max-records-per-request: 1000
+    enrich-batch-size: 100   # Lusha maximum ids per enrich call.
+    max-retries: 1           # Search only. Enrich is NEVER retried: it spends credits.
+    retry-initial-backoff: 2s
+
+# Swagger UI at http://localhost:8081/swagger-ui.html
+# OpenAPI document at http://localhost:8081/v3/api-docs  <- this is what an LLM/MCP client reads.
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: alpha
+    tags-sorter: alpha
+  api-docs:
+    path: /v3/api-docs
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never

@@ -1,0 +1,94 @@
+spring:
+  application:
+    name: mailchimp-service
+  jackson:
+    default-property-inclusion: non_null
+  mvc:
+    problemdetails:
+      enabled: false   # GlobalExceptionHandler owns the error shape; no competing RFC-7807 body.
+
+server:
+  port: 8080
+  error:
+    include-stacktrace: never   # A stack trace must never reach the caller.
+    include-message: never
+
+# ---------------------------------------------------------------------------
+# Output files. Shares the same base directory as lusha-service on purpose: the
+# "import contacts from file" endpoint reads files Lusha wrote under <base>/lusha/, so both
+# services must agree on where <base> is. Subdirectories are created on demand.
+# ---------------------------------------------------------------------------
+app:
+  export:
+    base-directory: ${user.home}/Downloads/prospect-automation
+    streaming-row-threshold: 5000
+
+  logging:
+    directory: ${user.home}/Downloads/prospect-automation/logs
+
+  keychain:
+    # Every secret is stored under this Keychain service; see README for the security(1) commands.
+    service-name: prospect-automation
+    lookup-timeout: 10s
+
+  mailchimp:
+    connect-timeout: 10s
+    read-timeout: 60s
+    page-size: 1000          # Mailchimp maximum.
+    max-retries: 2           # Read-only GETs only.
+    retry-initial-backoff: 2s
+    max-pages: 100           # Safety valve against an endless paging loop.
+    include-recipient-activity: true
+    # Lowered from 8 to 4 on 2026-08-20: 8 concurrent workers sustained over a ~300-campaign export
+    # produced a 73% HTTP 503 rate from Mailchimp (219/301 campaigns), even though 8 is still within
+    # their documented 10-simultaneous-connections limit. Not yet re-tested at 4; revisit this note
+    # once it has been.
+    max-concurrent-campaign-exports: 4
+
+    # Required ONLY by POST /api/v1/mailchimp/imports/from-file when the requested audience does
+    # not already exist by that name — importing into an EXISTING audience never reads this.
+    # Mailchimp requires every audience to carry a real postal address (CAN-SPAM) and a set of
+    # campaign defaults; left blank on purpose so a brand-new checkout of this repo cannot
+    # accidentally create an audience with placeholder contact details.
+    audience-defaults:
+      contact:
+        company: ""
+        address1: ""
+        city: ""
+        state: ""
+        zip: ""
+        country: ""
+      permission-reminder: ""
+      campaign-defaults:
+        from-name: ""
+        from-email: ""
+        subject: ""
+        language: "en"
+      email-type-option: false
+
+  scheduler:
+    mailchimp:
+      enabled: true
+      # Spring 6-field cron: second minute hour day-of-month month day-of-week
+      cron: "0 0 7 * * *"          # 07:00 every day.
+      zone: America/Mexico_City
+      deduplicate-by: NONE         # NONE | EMAIL | COMPANY | DOMAIN | PHONE
+
+# Swagger UI at http://localhost:8080/swagger-ui.html
+# OpenAPI document at http://localhost:8080/v3/api-docs  <- this is what an LLM/MCP client reads.
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: alpha
+    tags-sorter: alpha
+  api-docs:
+    path: /v3/api-docs
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never

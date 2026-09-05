@@ -1,0 +1,43 @@
+package com.cead.prospect.infrastructure.http;
+
+import java.time.Duration;
+
+/**
+ * How many times, and how patiently, an outbound call may be repeated.
+ *
+ * <p>{@link #never()} exists so that "this call must not be retried" is expressed in the type system
+ * rather than as a comment. It is what a credit-consuming Lusha enrich call gets: repeating it
+ * after an ambiguous failure could be charged twice.
+ *
+ * @param maxRetries attempts after the first one; {@code 0} means a single attempt
+ * @param initialBackoff delay before the first retry; doubled on each subsequent retry
+ * @param maxBackoff ceiling for the exponential growth
+ */
+public record RetrySpec(int maxRetries, Duration initialBackoff, Duration maxBackoff) {
+
+    public RetrySpec {
+        if (maxRetries < 0) {
+            throw new IllegalArgumentException("maxRetries must not be negative");
+        }
+        initialBackoff = initialBackoff == null ? Duration.ofSeconds(1) : initialBackoff;
+        maxBackoff = maxBackoff == null ? Duration.ofSeconds(30) : maxBackoff;
+    }
+
+    /** A single attempt. Use for any operation that spends money or is not idempotent. */
+    public static RetrySpec never() {
+        return new RetrySpec(0, Duration.ZERO, Duration.ZERO);
+    }
+
+    public static RetrySpec of(int maxRetries, Duration initialBackoff) {
+        return new RetrySpec(maxRetries, initialBackoff, Duration.ofSeconds(30));
+    }
+
+    /** Backoff before retry number {@code attempt} (1-based), capped at {@link #maxBackoff}. */
+    public Duration backoffFor(int attempt) {
+        if (maxRetries == 0) {
+            return Duration.ZERO;
+        }
+        long millis = initialBackoff.toMillis() * (1L << Math.max(0, attempt - 1));
+        return Duration.ofMillis(Math.min(millis, maxBackoff.toMillis()));
+    }
+}
