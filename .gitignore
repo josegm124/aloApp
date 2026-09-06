@@ -8,6 +8,11 @@ target/
 .vscode/
 node_modules/
 mcp/*/logs/
+dist/
+*.tsbuildinfo
+# Meeting Knowledge Assistant secrets - plain env vars, unlike mailchimp/lusha's Keychain adapter
+.env
+.env.local
 # Exports and logs are written to ~/Downloads/prospect-automation by default, but guard against a
 # reconfigured base directory landing inside the repo.
 prospect-automation/

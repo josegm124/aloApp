@@ -1,0 +1,43 @@
+# Lambda container image target (Fase D, Tarea 11 del plan de desacoplamiento). Separado del
+# Dockerfile usado por docker-compose.yml para no arriesgar el flujo local: este Dockerfile no se
+# usa en desarrollo, solo para empaquetar la imagen que correría en Lambda.
+#
+# Usa el AWS Lambda Web Adapter (https://github.com/awslabs/aws-lambda-web-adapter) para exponer
+# la misma app FastAPI/uvicorn sin reescribirla: el adaptador traduce eventos de Lambda (Function
+# URL o API Gateway) en peticiones HTTP normales contra uvicorn en el puerto 8082 - por eso
+# app/main.py no cambia una sola línea entre este Dockerfile y el de docker-compose.
+# python:3.11 image (Amazon Linux 2, glibc 2.26) verified NOT to work here: pip has no matching
+# prebuilt scikit-learn wheel for that glibc/ABI and falls back to a from-source build, which
+# then fails ("NumPy requires GCC >= 9.3", Amazon Linux 2's yum gcc is 7.3.1). python:3.12 (Amazon
+# Linux 2023, glibc 2.34) has current manylinux wheels available and was verified to build clean.
+FROM public.ecr.aws/lambda/python:3.12
+
+COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:0.8.4 /lambda-adapter /opt/extensions/lambda-adapter
+ENV AWS_LWA_PORT=8082
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch \
+    && pip install --no-cache-dir -r requirements.txt
+
+COPY app/ app/
+
+ENV EMBEDDING_MODEL=intfloat/multilingual-e5-base
+ENV HF_HOME=/app/.cache/huggingface
+
+# Bake the model weights (~1.1GB) into the image at build time instead of fetching them from
+# HuggingFace Hub on cold start: a fresh Lambda execution environment has no warm cache, so
+# without this every cold start would pay a slow, network-dependent download before serving its
+# first request. This also makes "image size incl. weights" (the plan's own concern for the
+# 10GB container image limit) something `docker build` verifies directly, not a runtime unknown.
+RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('${EMBEDDING_MODEL}')"
+
+# The base image's own ENTRYPOINT (/lambda-entrypoint.sh) is AWS's Runtime Interface Client,
+# which expects a classic "module.handler" CMD and drives the function itself - incompatible
+# with the Adapter model, where the Lambda Extensions API starts /opt/extensions/lambda-adapter
+# automatically (independent of ENTRYPOINT/CMD) and the main process is just a normal HTTP
+# server. Verified locally: without this override, `docker run` fails with "entrypoint requires
+# the handler name to be the first argument" before uvicorn ever starts.
+ENTRYPOINT []
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8082"]

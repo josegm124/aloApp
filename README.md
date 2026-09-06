@@ -1,14 +1,18 @@
 # aloApp
 
-Two independent, **100% local, backend-only** Spring Boot services — one for Mailchimp, one for
-Lusha — each with its own MCP adapter, so either can be deployed, versioned, and driven by an
-LLM/MCP client on its own. There is no frontend, no database, and no LLM inside either service —
-just a small set of deterministic HTTP operations with an OpenAPI contract precise enough that a
-model can pick the right one on its own.
+Three independent product domains, each split into single-responsibility modules with its own
+MCP adapter, so any one can be deployed, versioned, and driven by an LLM/MCP client on its own:
 
-This monorepo is the result of splitting what used to be one combined Mailchimp+Lusha
-application into two fully separate services. Neither service has a compile-time dependency on
-the other.
+- **Mailchimp** and **Lusha** — two **100% local, backend-only** Spring Boot services, no
+  frontend, no database, no LLM inside either. The result of splitting what used to be one
+  combined Mailchimp+Lusha application; neither has a compile-time dependency on the other.
+- **Meeting Knowledge Assistant** ("knowledge-*") — a RAG Q&A stack (web frontend, orchestration
+  backend, OpenSearch retrieval, Python embedding sidecar) folded in from a sibling project,
+  restructured the same way before joining this repo. It's a genuinely unrelated domain — it
+  doesn't share a database, secrets store, or any business logic with Mailchimp/Lusha — kept here
+  only because it follows the same "single responsibility per module" rule that lets it live
+  alongside the others without colliding. See [§11](#11-meeting-knowledge-assistant-a-third-unrelated-domain)
+  and its own docs for details; the rest of this README (§2-10) covers Mailchimp/Lusha.
 
 ## Table of contents
 
@@ -22,6 +26,7 @@ the other.
 8. [The chained flow: Lusha search → Mailchimp import](#8-the-chained-flow-lusha-search--mailchimp-import)
 9. [Where files and logs go](#9-where-files-and-logs-go)
 10. [Running the tests](#10-running-the-tests)
+11. [Meeting Knowledge Assistant (a third, unrelated domain)](#11-meeting-knowledge-assistant-a-third-unrelated-domain)
 
 ---
 
@@ -41,15 +46,34 @@ aloApp/
 ├── services/
 │   ├── mailchimp-service/      Spring Boot app, port 8080. Depends on common-core +
 │   │                           common-mailchimp only.
-│   └── lusha-service/          Spring Boot app, port 8081. Depends on common-core +
-│                               common-lusha only.
-└── mcp/
-    ├── mailchimp-mcp/          Node stdio MCP adapter → mailchimp-service.
-    └── lusha-mcp/              Node stdio MCP adapter → lusha-service.
+│   ├── lusha-service/          Spring Boot app, port 8081. Depends on common-core +
+│   │                           common-lusha only.
+│   ├── knowledge-backend/      Spring Boot app, port 8080 (default). Unrelated domain — see §11.
+│   ├── knowledge-retrieval-service/  Spring Boot app, port 8081 (default). See §11.
+│   └── embedding-service/      Python/FastAPI, port 8082 (default), outside the Maven reactor.
+│                               See §11.
+├── mcp/
+│   ├── mailchimp-mcp/          Node stdio MCP adapter → mailchimp-service.
+│   ├── lusha-mcp/              Node stdio MCP adapter → lusha-service.
+│   └── knowledge-mcp/          Node stdio MCP adapter → knowledge-retrieval-service. Unrelated
+│                               domain — see §11.
+├── web/
+│   └── knowledge-web-app/      React/Vite frontend for the knowledge domain. Nothing else in
+│                               this repo has a frontend.
+└── docs/
+    └── knowledge/              Discovery notes, frozen contracts, local-run guide — knowledge
+                                domain only.
 ```
 
-Each service and each MCP adapter ships as its own **`1.0.0`** — the first release of this split
-architecture.
+`common/common-knowledge`, `services/knowledge-backend`, and `services/knowledge-retrieval-service`
+are aggregated into this repo's Maven reactor for build convenience, but are their **own** Maven
+lineage: own parent (`spring-boot-starter-parent:3.3.4` directly, not this repo's root pom), own
+groupId (`com.meetingknowledge`, not `com.cead`), own Java version (21, not 17), own versioning
+scheme (`0.1.0-SNAPSHOT`, not this repo's `1.0.0`). That's deliberate, not an oversight — see §11.
+
+Each Mailchimp/Lusha service and MCP adapter ships as its own **`1.0.0`** — the first release of
+this split architecture. The knowledge-* modules keep the `0.1.0-SNAPSHOT` versioning they had
+before joining this repo.
 
 ## 2. Why two services instead of one
 
@@ -72,9 +96,12 @@ for why, and how to reproduce that flow with two calls instead of one.
   The services build and boot on any platform — `mvn test` and `mvn package` do not require
   macOS — but `GET /api/v1/system/configuration` and every provider-calling endpoint need
   `/usr/bin/security` to exist, which is macOS-only.
-- **Java 17**, **Maven 3.9+**.
-- **Node.js** (for the two MCP adapters) with `npm`.
-- No admin rights, no `sudo`, no Docker, no database.
+- **Java 17**, **Maven 3.9+** for Mailchimp/Lusha. The knowledge-* modules (§11) need **Java 21**
+  instead — set `JAVA_HOME` to a JDK 21 to build the whole repo's reactor in one pass; it still
+  compiles correct Java 17 bytecode for mailchimp-service/lusha-service.
+- **Node.js** (for the three MCP adapters, plus the knowledge domain's frontend) with `npm`.
+- No admin rights, no `sudo`, no database — for Mailchimp/Lusha. The knowledge domain (§11) does
+  need Docker, for OpenSearch and the embedding sidecar.
 
 ## 4. Building everything
 
@@ -84,9 +111,12 @@ From the repo root:
 mvn clean install
 ```
 
-This builds `common-core`, `common-mailchimp`, `common-lusha`, `mailchimp-service`, and
-`lusha-service`, in that order, running each module's tests. To build one service and the
-modules it actually depends on (skipping the other service and its library):
+This builds all 9 Maven modules — `common-core`, `common-mailchimp`, `common-lusha`,
+`common-knowledge`, `mailchimp-service`, `lusha-service`, `knowledge-backend`, and
+`knowledge-retrieval-service` — running each module's tests. **Needs `JAVA_HOME` pointed at a
+JDK 21** (see §3/§11) for the knowledge-* modules to compile; it still produces Java 17 bytecode
+for mailchimp-service/lusha-service. To build one service and the modules it actually depends on
+(skipping everything else):
 
 ```bash
 mvn -pl services/mailchimp-service -am install
@@ -97,6 +127,7 @@ Then install each MCP adapter's Node dependencies:
 ```bash
 cd mcp/mailchimp-mcp && npm install
 cd ../lusha-mcp && npm install
+cd ../knowledge-mcp && npm install   # unrelated domain, see §11
 ```
 
 ## 5. Registering secrets in the macOS Keychain
@@ -220,3 +251,54 @@ Runs every module's test suite. No test in this repo calls a real Mailchimp or L
 test can consume a Lusha credit — the same guarantee the original monolith had. One test per
 service's Keychain contract is macOS-only and opt-in (`PROSPECT_KEYCHAIN_IT=1`), unchanged from
 before.
+
+This also runs the knowledge-* modules' tests (§11) — they build fine on any platform, no live
+infra needed for the default test suite.
+
+## 11. Meeting Knowledge Assistant (a third, unrelated domain)
+
+`common/common-knowledge`, `services/knowledge-backend`, `services/knowledge-retrieval-service`,
+`services/embedding-service`, `mcp/knowledge-mcp`, and `web/knowledge-web-app` are a RAG Q&A
+assistant folded in from a sibling project (`aloChatDue`), not a Mailchimp/Lusha feature. It
+shares nothing at the business-logic level with the rest of this repo — no `Prospect` record, no
+`SecretProvider`/Keychain, no `ErrorCode` vocabulary, no dedup strategy. It lives here purely
+because it was restructured to follow the same single-responsibility-per-module rule (see
+`docs/knowledge/contracts.md` and each component's own README) before joining, so it can sit
+alongside Mailchimp/Lusha without either side depending on the other — verified the same way as
+in §2, by `mvn dependency:tree` on the knowledge-* modules showing zero Mailchimp/Lusha references
+and vice versa.
+
+**What's different from the rest of this repo** (don't assume §3-10 apply here):
+
+- **Requires Java 21** (not 17), plus Docker (OpenSearch, the embedding sidecar) and Node.js for
+  both `web/knowledge-web-app` and `mcp/knowledge-mcp`. `mvn clean install` from the repo root
+  needs `JAVA_HOME` set to a JDK 21 for the reactor to compile these modules — it still produces
+  correct Java 17 bytecode for mailchimp-service/lusha-service, so one JDK 21 install covers the
+  whole repo.
+- **Secrets are plain environment variables** (`LLM_API_KEY`, `OPENSEARCH_PASSWORD`, see
+  `.env.example`), not the macOS Keychain — this domain runs on any OS, unlike Mailchimp/Lusha.
+  A `SecretSource` extension point exists in `common-knowledge` for a future Secrets
+  Manager/SSM-backed implementation (not wired in yet — see that module's Javadoc).
+- **Has a frontend** (`web/knowledge-web-app`) and needs external infrastructure (OpenSearch +
+  its `finkok-manual` index, restored from a separate `la-macchinna` repo) — nothing else here
+  needs either.
+- **Port collision if you run everything at once**: `knowledge-backend` defaults to `8080` (same
+  as mailchimp-service) and `knowledge-retrieval-service` defaults to `8081` (same as
+  lusha-service) — each domain was designed in isolation. Running both stacks simultaneously
+  needs `BACKEND_PORT`/`MCP_PORT` env vars set on one side; there's no other conflict since they
+  don't share a base directory, a Keychain service name, or any config.
+- **`knowledge-mcp`'s tool list is separate** from mailchimp-mcp/lusha-mcp — verified the same way
+  as the others (a real MCP client sees only `ensure_api_running`, `check_configuration`,
+  `search_knowledge` when connected to it).
+- **AWS Lambda groundwork, not a deployment**: `knowledge-retrieval-service` has a
+  `RetrievalServiceLambdaHandler` (compiles, untested end-to-end) and `embedding-service` has a
+  verified `Dockerfile.lambda`; `knowledge-backend`'s SSE streaming endpoint has a documented
+  Lambda strategy (Function URL with `RESPONSE_STREAM`) but no code changes yet. None of this repo
+  actually deploys to AWS. Details in each service's own README.
+
+**For everything else** — running the full stack locally, the frozen Web↔Backend and
+Backend↔Retrieval contracts, the RAG mechanism itself, troubleshooting — see
+[`docs/knowledge/local-run.md`](docs/knowledge/local-run.md) and
+[`docs/knowledge/contracts.md`](docs/knowledge/contracts.md), plus the README in each of
+`services/knowledge-backend`, `services/knowledge-retrieval-service`, `services/embedding-service`,
+`mcp/knowledge-mcp`, and `web/knowledge-web-app`.

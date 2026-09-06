@@ -17,8 +17,11 @@
     <packaging>pom</packaging>
     <name>alo-app</name>
     <description>
-        Independent Mailchimp and Lusha backends, each with its own MCP adapter, so either can be
-        deployed on its own and driven by an LLM/MCP client without pulling in the other provider.
+        Independent Mailchimp, Lusha, and Meeting Knowledge Assistant backends, each with its own
+        MCP adapter, so any one can be deployed on its own and driven by an LLM/MCP client without
+        pulling in the others. The knowledge-* modules are a separate Maven lineage (their own
+        parent, groupId com.meetingknowledge, Java 21) aggregated here for build convenience only
+        - see docs/knowledge/local-run.md.
     </description>
 
     <properties>
@@ -33,7 +36,10 @@
         <module>common/common-core</module>
         <module>common/common-mailchimp</module>
         <module>common/common-lusha</module>
+        <module>common/common-knowledge</module>
         <module>services/mailchimp-service</module>
         <module>services/lusha-service</module>
+        <module>services/knowledge-backend</module>
+        <module>services/knowledge-retrieval-service</module>
     </modules>
 </project>

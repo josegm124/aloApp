@@ -1,0 +1,20 @@
+server:
+  port: ${MCP_PORT:8081}
+
+logging:
+  pattern:
+    console: "%d{HH:mm:ss.SSS} %-5level [%X{requestId}] %logger{20} - %msg%n"
+
+mka:
+  opensearch:
+    url: ${OPENSEARCH_URL:https://localhost:9200}
+    index: ${OPENSEARCH_INDEX:finkok-manual}
+    username: ${OPENSEARCH_USERNAME:admin}
+    password: ${OPENSEARCH_PASSWORD:}
+  embedding:
+    provider: ${EMBEDDING_PROVIDER:sentence-transformers}
+    model: ${EMBEDDING_MODEL:intfloat/multilingual-e5-base}
+    service-url: ${EMBEDDING_SERVICE_URL:http://localhost:8082}
+  retrieval:
+    top-k: ${RETRIEVAL_TOP_K:3}
+    min-score: ${RETRIEVAL_MIN_SCORE:}

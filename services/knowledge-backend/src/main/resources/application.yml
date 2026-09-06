@@ -1,0 +1,19 @@
+server:
+  port: ${BACKEND_PORT:8080}
+
+logging:
+  pattern:
+    console: "%d{HH:mm:ss.SSS} %-5level [%X{requestId}] %logger{20} - %msg%n"
+
+mka:
+  web:
+    allowed-origin: ${WEB_APP_ORIGIN:http://localhost:5173}
+  mcp:
+    server-url: ${MCP_SERVER_URL:http://localhost:8081}
+  llm:
+    provider: ${LLM_PROVIDER:fake}
+    model: ${LLM_MODEL:claude-haiku-4-5}
+    api-key: ${LLM_API_KEY:}
+  retrieval:
+    top-k: ${RETRIEVAL_TOP_K:3}
+    min-score: ${RETRIEVAL_MIN_SCORE:}
