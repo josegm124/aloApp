@@ -1,6 +1,6 @@
 # aloApp
 
-Three independent product domains, each split into single-responsibility modules with its own
+Four independent product domains, each split into single-responsibility modules with its own
 MCP adapter, so any one can be deployed, versioned, and driven by an LLM/MCP client on its own:
 
 - **Mailchimp** and **Lusha** — two **100% local, backend-only** Spring Boot services, no
@@ -12,7 +12,11 @@ MCP adapter, so any one can be deployed, versioned, and driven by an LLM/MCP cli
   doesn't share a database, secrets store, or any business logic with Mailchimp/Lusha — kept here
   only because it follows the same "single responsibility per module" rule that lets it live
   alongside the others without colliding. See [§11](#11-meeting-knowledge-assistant-a-third-unrelated-domain)
-  and its own docs for details; the rest of this README (§2-10) covers Mailchimp/Lusha.
+  for details.
+- **email-mcp** — a standalone, local, read-only Gmail MCP server (Python), unrelated to
+  everything else here. See [§12](#12-email-mcp-a-fourth-unrelated-domain).
+
+The rest of this README (§2-10) covers Mailchimp/Lusha specifically.
 
 ## Table of contents
 
@@ -27,6 +31,7 @@ MCP adapter, so any one can be deployed, versioned, and driven by an LLM/MCP cli
 9. [Where files and logs go](#9-where-files-and-logs-go)
 10. [Running the tests](#10-running-the-tests)
 11. [Meeting Knowledge Assistant (a third, unrelated domain)](#11-meeting-knowledge-assistant-a-third-unrelated-domain)
+12. [email-mcp (a fourth, unrelated domain)](#12-email-mcp-a-fourth-unrelated-domain)
 
 ---
 
@@ -55,8 +60,11 @@ aloApp/
 ├── mcp/
 │   ├── mailchimp-mcp/          Node stdio MCP adapter → mailchimp-service.
 │   ├── lusha-mcp/              Node stdio MCP adapter → lusha-service.
-│   └── knowledge-mcp/          Node stdio MCP adapter → knowledge-retrieval-service. Unrelated
-│                               domain — see §11.
+│   ├── knowledge-mcp/          Node stdio MCP adapter → knowledge-retrieval-service. Unrelated
+│   │                           domain — see §11.
+│   └── email-mcp/              Python stdio MCP server, read-only Gmail across 3 accounts. No
+│                               paired backend — talks to Gmail API + GNOME Keyring directly.
+│                               Unrelated domain — see §12.
 ├── web/
 │   └── knowledge-web-app/      React/Vite frontend for the knowledge domain. Nothing else in
 │                               this repo has a frontend.
@@ -302,3 +310,30 @@ Backend↔Retrieval contracts, the RAG mechanism itself, troubleshooting — see
 [`docs/knowledge/contracts.md`](docs/knowledge/contracts.md), plus the README in each of
 `services/knowledge-backend`, `services/knowledge-retrieval-service`, `services/embedding-service`,
 `mcp/knowledge-mcp`, and `web/knowledge-web-app`.
+
+## 12. email-mcp (a fourth, unrelated domain)
+
+`mcp/email-mcp` is a standalone, local, read-only MCP server (Python) for three Gmail accounts —
+folded in from a separate personal utility project, not built for or by any of the other domains
+in this repo. It shares nothing with them: no shared code, no shared secrets store, no shared
+base directory, and — unlike every other `mcp/*` adapter here — **no paired backend service**. It
+talks directly to the Gmail API and to the OS credential store; there is nothing under `services/`
+for it to call.
+
+**What's different from everything else in this repo:**
+
+- **Python, not Java or Node** — its own `pyproject.toml`/venv, entirely outside the Maven
+  reactor and outside `npm`.
+- **Secrets live in GNOME Keyring** (Freedesktop Secret Service), not the macOS Keychain
+  (Mailchimp/Lusha) and not plain env vars (the knowledge domain) — this is a third, distinct
+  secrets strategy, and it only works on Linux with a Secret Service backend unlocked. See its
+  own README's "Seguridad de los tokens en Ubuntu" section.
+- **Needs a real Google Cloud OAuth client** (`mcp/email-mcp/credentials/client_secret.json`,
+  gitignored, never committed) that you create yourself — this repo ships no credential for it,
+  by design.
+- **Linux-only as documented** (GNOME Keyring); it was not ported to or tested on macOS, unlike
+  the rest of this repo which targets macOS for its Keychain use.
+
+**Setup**: see [`mcp/email-mcp/README.md`](mcp/email-mcp/README.md) for the full flow (create the
+venv, obtain a Google OAuth client, authorize each account with `email-mcp-auth`, wire it into an
+MCP client). Nothing here needs `mvn` or `npm`.

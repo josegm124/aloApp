@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local configuration. Keep only the documented template in Git.
+.env
+
+# OAuth client secrets and tokens must never be committed.
+/credentials/*
+!/credentials/.gitkeep
+/tokens/*
+!/tokens/.gitkeep
+
