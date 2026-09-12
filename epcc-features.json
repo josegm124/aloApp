@@ -1,0 +1,149 @@
+{
+  "_warning": "Feature definitions are IMMUTABLE after planning. Only 'status' and subtasks[].status may change after approval.",
+  "_planApproved": true,
+  "_planApprovedAt": "2026-09-12T00:00:00Z",
+  "_revisedAt": "2026-09-12T00:00:00Z",
+  "_revisionNote": "v2: locked JWT/refresh-token design, API Gateway Lambda Authorizer boundary, repository-implementation pattern, common-platform scope, SaaS filesystem rule, production MCP rule. Old F002 (Mailchimp Lambda Skeleton) renumbered to F003 and expanded into the full reference vertical slice. Old F003 (Gmail) renumbered to F004. New F002 (Minimal AWS Control Plane) inserted between them. v3: closed the 5 remaining decisions (KMS = AWS-managed key no CMK, DynamoDB = separate tables per entity with a 7-table roadmap, token TTLs 15min/30days final, public auth routes clarified as gateway-boundary-only not unauthenticated, Lambda Authorizer caching disabled TTL=0). No architecture decisions remain open for F001/F002. READY FOR F001 IMPLEMENTATION.",
+  "_modifiableFields": ["status", "subtasks[].status"],
+  "_planReference": "EPCC_PLAN.md",
+  "_sourceDoc": "~/Downloads/aloApp_SaaS_V1_Codex_Plan.md",
+  "features": [
+    {
+      "id": "F001",
+      "name": "SaaS Auth Foundation",
+      "description": "Greenfield native registration/login/refresh/logout with short-lived access JWTs (15 min, sub/iat/exp only) and opaque, hashed, rotating refresh tokens (30-day expiry, single-use, family-based reuse revocation), in a new common-platform + platform-service module pair. AWS-free (InMemory repositories only) - AWS wiring lives in F002.",
+      "implementationOrder": 1,
+      "dependencies": [],
+      "blockedBy": [],
+      "estimatedHours": 18,
+      "planReference": "EPCC_PLAN.md#4-f001--saas-auth-foundation-exact-changes-from-v1",
+      "acceptanceCriteria": [
+        "New user can register with email/password; duplicate email is rejected",
+        "Password is never stored in clear text (BCrypt)",
+        "Valid login returns a 15-minute access JWT (claims: sub, iat, exp only) and an opaque refresh token",
+        "Expired, malformed, or bad-signature access tokens are rejected",
+        "A valid refresh token issues a new access+refresh pair and invalidates the old refresh token",
+        "An expired or already-revoked refresh token is rejected",
+        "Reusing a rotated-away refresh token fails and revokes that token's entire family",
+        "Logout revokes the presented refresh token's family",
+        "No provider credentials, entitlement state, or sensitive data ever appear in a JWT claim",
+        "InMemoryUserRepository/InMemoryRefreshTokenRepository are documented as unit-test-only, never production"
+      ],
+      "status": "complete",
+      "_implementationNote": "Implemented 2026-09-12: common/common-platform + services/platform-service, 22 tests passing (mvn install/test green). See epcc-progress.md Session 5. Deviation: DynamoDbUserRepository was NOT built here (kept in F002 per D3) despite being listed in the implementation request - reported, not silently resolved either way.",
+      "subtasks": [
+        {"name": "Scaffold common/common-platform module", "estimatedHours": 1, "status": "done"},
+        {"name": "User domain model + UserId + UserRepository port", "estimatedHours": 1, "status": "done"},
+        {"name": "PasswordHasher port + BCrypt implementation", "estimatedHours": 1.5, "status": "done"},
+        {"name": "AccessTokenService: 15-min JWT issue/validate, sub/iat/exp only", "estimatedHours": 2, "status": "done"},
+        {"name": "RefreshToken domain model (opaque + familyId) + RefreshTokenRepository port (hash-only storage)", "estimatedHours": 2, "status": "done"},
+        {"name": "RefreshTokenService: issue/validate/rotate, reuse-detection revokes family, 30-day expiry", "estimatedHours": 2.5, "status": "done"},
+        {"name": "InMemoryUserRepository + InMemoryRefreshTokenRepository (unit-test-only)", "estimatedHours": 1, "status": "done"},
+        {"name": "platform-service: /auth/register, /login, /refresh, /logout (all public, no Authorizer)", "estimatedHours": 2, "status": "done"},
+        {"name": "Reusable access-token validation entry point (for F002's Lambda Authorizer)", "estimatedHours": 1.5, "status": "done"},
+        {"name": "Tests: 9 required scenarios (valid/expired/malformed/bad-sig access; valid/expired/revoked/rotated/reused refresh)", "estimatedHours": 3, "status": "done"}
+      ]
+    },
+    {
+      "id": "F002",
+      "name": "Minimal AWS Control Plane",
+      "description": "Exactly the AWS plumbing a first production vertical slice needs: DynamoDB repository implementations, Secrets Manager foundation, KMS configuration, the API Gateway Lambda Authorizer, and a minimal integration-metadata repository. No Stripe, no web UI, no usage dashboards.",
+      "implementationOrder": 2,
+      "dependencies": ["F001"],
+      "blockedBy": ["F001"],
+      "estimatedHours": 20.5,
+      "planReference": "EPCC_PLAN.md#5-f002--minimal-aws-control-plane-new-exact-definition",
+      "acceptanceCriteria": [
+        "DynamoDbUserRepository and DynamoDbRefreshTokenRepository satisfy the exact same port contract as their InMemory counterparts",
+        "Secrets Manager values are never logged, never returned to an MCP client, never placed in a JWT",
+        "Lambda Authorizer rejects invalid/expired/malformed/bad-signature tokens before any product Lambda executes",
+        "Lambda Authorizer forwards userId to the product Lambda when it accepts",
+        "A user's per-provider integration reference (e.g. Mailchimp secretRef) can be looked up by (userId, provider)",
+        "The whole slice deploys via CDK with no manual console steps"
+      ],
+      "status": "pending",
+      "subtasks": [
+        {"name": "DynamoDbUserRepository (common-platform/infrastructure/aws)", "estimatedHours": 2, "status": "pending"},
+        {"name": "DynamoDbRefreshTokenRepository (hash + family metadata only)", "estimatedHours": 1.5, "status": "pending"},
+        {"name": "SecretsManagerSecretProvider implementing common-core's SecretProvider port", "estimatedHours": 2, "status": "pending"},
+        {"name": "KMS configuration for Secrets Manager: AWS-managed key, no CMK (final)", "estimatedHours": 2, "status": "pending"},
+        {"name": "JwtLambdaAuthorizerHandler (services/platform-service)", "estimatedHours": 2.5, "status": "pending"},
+        {"name": "Thin Lambda handlers for register/login/refresh/logout", "estimatedHours": 2, "status": "pending"},
+        {"name": "IntegrationMetadataRepository port + DynamoDB implementation", "estimatedHours": 2, "status": "pending"},
+        {"name": "CDK stack: 3 separate DynamoDB tables (Users, RefreshTokens, Integrations - final), Secrets Manager, Authorizer with caching disabled (TTL=0, final), auth Lambdas", "estimatedHours": 2.5, "status": "pending"},
+        {"name": "Contract test suite: InMemory vs DynamoDB Local", "estimatedHours": 2, "status": "pending"},
+        {"name": "Tests: Authorizer accept/deny cases, DynamoDB round-trips", "estimatedHours": 2, "status": "pending"}
+      ]
+    },
+    {
+      "id": "F003",
+      "name": "Mailchimp Lambda Vertical Slice",
+      "description": "The reference AWS execution pattern every later product (Lusha, Gmail) must follow: MCP -> API Gateway -> Lambda Authorizer -> userId -> Mailchimp Lambda -> entitlement check -> usage check -> integration lookup -> secret lookup -> Mailchimp API -> structured response -> audit/executionId. Renumbered from v1's F002; expanded from a bare skeleton into the full slice.",
+      "implementationOrder": 3,
+      "dependencies": ["F001", "F002"],
+      "blockedBy": ["F001", "F002"],
+      "estimatedHours": 18,
+      "planReference": "EPCC_PLAN.md#6-f003--mailchimp-lambda-vertical-slice-renumbered-from-v1s-f002-expanded",
+      "acceptanceCriteria": [
+        "No always-on Spring Boot process required for this path",
+        "Lambda handlers contain no provider business logic and no JWT parsing (identity comes from the Authorizer context)",
+        "Existing ExportMailchimpCampaignsUseCase / ImportContactsFromFileUseCase are reused unchanged",
+        "Entitlement check and usage check both run before the use case executes",
+        "Secret is resolved via Secrets Manager, not the local macOS Keychain, in this path",
+        "Response follows the success/data/usage/warnings/executionId envelope with a DynamoDB-persisted audit record",
+        "mailchimp-mcp's SaaS profile calls only the configured HTTPS endpoint and contains no process-spawning code path",
+        "Round-trips locally without a live AWS account"
+      ],
+      "status": "pending",
+      "subtasks": [
+        {"name": "Add AWS Lambda Java deps to mailchimp-service", "estimatedHours": 1, "status": "pending"},
+        {"name": "MailchimpExportLambdaHandler / MailchimpImportLambdaHandler (Authorizer-supplied identity)", "estimatedHours": 2, "status": "pending"},
+        {"name": "Minimal EntitlementRepository/EntitlementPolicy (DynamoDB)", "estimatedHours": 2, "status": "pending"},
+        {"name": "Minimal UsageCounterRepository with atomic increment (DynamoDB)", "estimatedHours": 2, "status": "pending"},
+        {"name": "Integration lookup via F002's IntegrationMetadataRepository", "estimatedHours": 1, "status": "pending"},
+        {"name": "Secret resolution via SecretsManagerSecretProvider + new saas/lambda Spring profile", "estimatedHours": 1.5, "status": "pending"},
+        {"name": "Wire existing Mailchimp use cases unchanged", "estimatedHours": 0.5, "status": "pending"},
+        {"name": "CDK stack: Mailchimp Lambdas behind API Gateway + shared Authorizer", "estimatedHours": 2, "status": "pending"},
+        {"name": "Structured response envelope + DynamoDB audit write per call", "estimatedHours": 1.5, "status": "pending"},
+        {"name": "mailchimp-mcp SaaS profile (HTTPS-only, no ensure_api_running)", "estimatedHours": 1.5, "status": "pending"},
+        {"name": "Local test harness (SAM local / stubbed authorizer context)", "estimatedHours": 1, "status": "pending"},
+        {"name": "Tests: full path incl. entitlement-denied, usage-exhausted, missing-secret, provider-error normalization", "estimatedHours": 2, "status": "pending"}
+      ]
+    },
+    {
+      "id": "F004",
+      "name": "Gmail SaaS Rebuild",
+      "description": "Replace email-mcp's hardcoded 3-account Python/GNOME-Keyring model with a real per-user, per-connected-account Gmail domain (common-gmail + gmail-service + gmail-mcp) in Java, following the F003 reference pattern exactly (Authorizer, entitlement, usage, integration lookup, secret resolution, audit).",
+      "implementationOrder": 4,
+      "dependencies": ["F001", "F002", "F003"],
+      "blockedBy": ["F001", "F002", "F003"],
+      "estimatedHours": 15,
+      "planReference": "EPCC_PLAN.md#7-f004--gmail-saas-rebuild-renumbered-from-v1s-f003",
+      "acceptanceCriteria": [
+        "A user can connect one or more Gmail accounts of their own via Google OAuth - no hardcoded accounts",
+        "Each connected account is independent: addable/removable without affecting others",
+        "OAuth tokens are stored per (userId, provider=GMAIL, connectedEmail), never in the JWT, never logged",
+        "list_emails/get_email/search_emails are read-only and scoped only to the caller's own connected accounts",
+        "gmail-mcp is a thin adapter with no business logic, mirroring mailchimp-mcp/lusha-mcp, and ships with the LOCAL/SAAS profile split from day one",
+        "Follows the exact F003 pattern: Authorizer identity, entitlement check, usage check, integration lookup, Secrets Manager resolution, audit",
+        "mcp/email-mcp is left intact as an optional personal local-only tool, not deleted"
+      ],
+      "status": "pending",
+      "subtasks": [
+        {"name": "Scaffold common/common-gmail (domain model + ports)", "estimatedHours": 1.5, "status": "pending"},
+        {"name": "Port gmail_client.py/gmail_query.py read logic to Java", "estimatedHours": 3, "status": "pending"},
+        {"name": "GoogleOAuthConnectFlow (connect/list/disconnect) using F002's integration/secret infra", "estimatedHours": 2.5, "status": "pending"},
+        {"name": "gmail-service controllers + Lambda handlers following F003's shape", "estimatedHours": 2.5, "status": "pending"},
+        {"name": "mcp/gmail-mcp Node adapter with LOCAL/SAAS profile split from day one", "estimatedHours": 2.5, "status": "pending"},
+        {"name": "CDK stack additions for gmail-service", "estimatedHours": 1, "status": "pending"},
+        {"name": "Tests: connect/list/disconnect, per-account scoping, revocation", "estimatedHours": 2, "status": "pending"}
+      ]
+    }
+  ],
+  "deferred": [
+    {
+      "note": "Lusha Lambda Vertical Slice (future, not yet a numbered feature) must follow F003's reference pattern AND replace the current local xlsx-file Lusha->Mailchimp handoff (~/Downloads/prospect-automation/lusha/...) with an S3 object-reference handoff (bucket/key or exportId) before the production chained flow is considered complete. See EPCC_PLAN.md D5.",
+      "planReference": "EPCC_PLAN.md#2-confirmed-architecture-decisions-this-revision"
+    }
+  ]
+}

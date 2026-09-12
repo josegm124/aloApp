@@ -1,0 +1,32 @@
+spring:
+  application:
+    name: platform-service
+  jackson:
+    default-property-inclusion: non_null
+  mvc:
+    problemdetails:
+      enabled: false   # PlatformExceptionHandler owns the error shape.
+
+server:
+  port: 8083
+  error:
+    include-stacktrace: never
+    include-message: never
+
+app:
+  platform:
+    auth:
+      access-token-ttl: 15m
+      refresh-token-ttl: 30d
+      # DEV ONLY. This is a locally-generated 256-bit key, not a real secret - every real
+      # environment must override this property. Secrets Manager-backed key management is F002.
+      jwt-signing-key: "cHJvc3BlY3QtYXV0b21hdGlvbi1kZXYtb25seS1kby1ub3QtdXNl"
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never

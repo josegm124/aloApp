@@ -30,6 +30,7 @@
         <springdoc.version>2.8.6</springdoc.version>
         <poi.version>5.4.1</poi.version>
         <mockwebserver.version>4.12.0</mockwebserver.version>
+        <jjwt.version>0.12.6</jjwt.version>
     </properties>
 
     <modules>
@@ -37,9 +38,11 @@
         <module>common/common-mailchimp</module>
         <module>common/common-lusha</module>
         <module>common/common-knowledge</module>
+        <module>common/common-platform</module>
         <module>services/mailchimp-service</module>
         <module>services/lusha-service</module>
         <module>services/knowledge-backend</module>
         <module>services/knowledge-retrieval-service</module>
+        <module>services/platform-service</module>
     </modules>
 </project>

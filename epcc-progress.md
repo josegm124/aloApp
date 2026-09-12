@@ -1,0 +1,228 @@
+# EPCC Progress Log
+
+## Session 1: EXPLORE - 2026-09-12
+**Target**: Whole repository (no specific area given)
+**Thoroughness**: Medium (default)
+**Output**: EPCC_EXPLORE.md
+
+### Areas Explored
+- All four domains (Mailchimp, Lusha, Meeting Knowledge Assistant, email-mcp): layering, error
+  handling, testing patterns, secrets strategies, MCP adapters.
+
+### Key Patterns Found
+- Shared `ErrorCode`/`GlobalExceptionHandler`/retry/dedup/export primitives: `common/common-core`
+- Mirrored `Command -> UseCase -> Client` chains: `common/common-mailchimp`, `common/common-lusha`
+- Thin Node MCP adapters with `ensure_api_running`: `mcp/{mailchimp,lusha,knowledge}-mcp`
+
+### Handoff Notes
+- Ready for: PLAN phase
+- Gaps flagged: no CI/workflow files inspected, no Java linter/formatter config found,
+  `common-knowledge`'s `SecretSource` extension point unused/unwired
+
+### Git State
+- Branch: main
+- Clean: no (README.md modified, pre-existing before this session)
+
+---
+
+## Session 2: PLAN - 2026-09-12
+
+### Summary
+User supplied a pre-existing SaaS V1 architecture document
+(`~/Downloads/aloApp_SaaS_V1_Codex_Plan.md`) and asked for it to be grounded in actual code
+details, with questions/gaps surfaced. Produced `EPCC_PLAN.md` answering the source doc's own
+§34 "First Codex Task" checklist against real files, found and resolved 4 open decisions with the
+user, and finalized `epcc-features.json`.
+
+### Plan Overview
+- **Total features**: 3 (F001 Auth Foundation, F002 Mailchimp Lambda Skeleton, F003 Gmail SaaS
+  Rebuild)
+- **Total subtasks**: 21
+- **Estimated effort**: ~36h (F001: 12h, F002: 10h, F003: 14h)
+- **Critical path**: F001 blocks both F002 and F003; F002 and F003 are otherwise independent of
+  each other
+
+### Key Findings (code-grounded corrections to the source doc)
+- Mailchimp/Lusha controllers are already thin (use-case extraction the source doc assumed was
+  needed is already done)
+- No auth/JWT/Spring Security code exists anywhere - Phase 1 is fully greenfield
+- `SecretProvider` is already a port interface - an AWS impl is additive, not a refactor
+- A Lambda precedent already exists: `RetrievalServiceLambdaHandler` in knowledge-retrieval-service
+- Gmail (`mcp/email-mcp`) hardcodes 3 personal accounts with no per-user OAuth model at all -
+  "migrate Gmail" in the source doc is actually a full rebuild
+
+### Decisions Made (user-confirmed)
+1. Gmail: full rebuild now (in scope, not deferred), unify stack in Java, real per-user/
+   per-connected-account OAuth model (not hardcoded accounts)
+2. Control-plane module shape: `common/common-platform` + `services/platform-service`
+3. IaC tooling: AWS CDK (Java preferred, TypeScript as fallback)
+4. Implementation continues in this session via `/epcc-code`
+
+### Implementation Order
+1. F001: SaaS Auth Foundation (no dependencies)
+2. F002: Mailchimp Lambda Skeleton (depends on F001)
+3. F003: Gmail SaaS Rebuild (depends on F001; independent of F002)
+
+### Risk Assessment
+| Risk | Impact | Mitigation |
+|---|---|---|
+| CDK-in-Java tooling friction | M | Fall back to CDK-TypeScript if it stalls |
+| Gmail Java port misses a Python-version edge case | M | Keep email-mcp's Python tests as behavioral reference |
+| Local-dev integrations/secrets store diverges from real Phase 3/4 AWS schema | M | Design its interface to match source doc §10/§11 now |
+| No CI pipeline found in this repo | L | Add before Phase 8 (production migration), not urgent yet |
+
+### Next Session
+Begin implementation with `/epcc-code F001` (SaaS Auth Foundation - no dependencies, unblocks
+both other features).
+
+---
+
+## Session 3: PLAN REVISION (v2) - 2026-09-12
+
+### Summary
+Before any code was written, user supplied 10 confirmed architecture decisions (JWT/refresh-token
+design, API Gateway Lambda Authorizer boundary, repository-implementation pattern, common-platform
+scope, SaaS filesystem rule, production-MCP rule, near-term reordering, risk additions) and asked
+for `EPCC_PLAN.md`/`epcc-features.json` to be updated before implementation starts. No source code
+was touched this session - planning artifacts only.
+
+### What Changed
+- **F001** (SaaS Auth Foundation) expanded 12h -> 18h: added refresh-token domain model, rotation,
+  family-based reuse-detection, logout endpoint, and the 9 required test scenarios. Access-token
+  TTL fixed at 15 min; refresh-token expiry fixed at 30 days (both flagged confirmable, not
+  blocking).
+- **F002** (Minimal AWS Control Plane) is new - 20.5h. Inserted between old F001 and old F002 to
+  isolate DynamoDB/Secrets Manager/KMS/Lambda-Authorizer plumbing from the Mailchimp slice itself.
+- **F003** (was F002, Mailchimp Lambda Skeleton) renumbered and expanded 10h -> 18h: now the full
+  reference vertical slice (entitlement, usage, integration lookup, secret resolution, audit) that
+  Lusha/Gmail must copy, not a bare skeleton.
+- **F004** (was F003, Gmail SaaS Rebuild) renumbered, dependencies extended to include F002 and
+  F003 (must reuse the pattern F003 establishes), +1h for shipping its LOCAL/SAAS MCP profile
+  split from day one.
+- **New total**: ~71.5h across F001-F004 (was ~36h for the equivalent v1 scope).
+- `EPCC_EXPLORE.md`: no correction needed - it describes current repo state, unaffected by these
+  decisions.
+
+### Contradictions Found With Current Code
+- `mailchimp-service` wires `MacOsKeychainSecretProvider` directly with no profile mechanism to
+  swap it - F003 task 6 adds a `saas`/`lambda` Spring profile.
+- `mailchimp-mcp`/`lusha-mcp`'s `ensure_api_running` spawning is unconditional today (no LOCAL/SAAS
+  split exists yet) - directly violates the new production-MCP rule; fixed for Mailchimp in F003
+  task 10, same fix needed later for Lusha.
+- Current Lusha->Mailchimp xlsx handoff via local filesystem directly violates the new SaaS
+  filesystem rule - confirmed non-production, tracked as a deferred task (see
+  `epcc-features.json`'s `deferred` array) rather than fixed now.
+
+### Open Decisions (do not block F001, matter starting at F002)
+1. KMS key strategy for Secrets Manager (default AWS-managed vs. customer-managed CMK) -
+   recommended default AWS-managed for V1
+2. DynamoDB table granularity (separate tables per entity, assumed, vs. single-table design)
+3. Confirm/override the 15-min access-token TTL and 30-day refresh-token expiry
+4. Confirm register/login/refresh/logout as public (non-Authorizer) routes
+5. Confirm disabling Lambda Authorizer response caching for V1
+
+### Next Session
+Begin implementation with `/epcc-code F001` (unchanged - none of the open decisions above block
+it). Revisit the 5 open decisions before starting F002.
+
+---
+
+## Session 4: PLAN CLOSURE (v3) - 2026-09-12
+
+### Summary
+User issued final, non-negotiable resolutions for the 5 decisions left open in Session 3: KMS
+strategy, DynamoDB data-model strategy, token expiration values, public-auth-route semantics, and
+Lambda Authorizer caching. `EPCC_PLAN.md` and `epcc-features.json` updated accordingly. No source
+code touched.
+
+### Decisions Closed (final, not to be revisited absent a technical blocker)
+1. KMS: AWS-managed key (`aws/secretsmanager`) for V1, no customer-managed CMK. CDK secret
+   construct leaves the key reference parameterized so a CMK can be substituted later without a
+   redesign.
+2. DynamoDB: separate tables per entity, not single-table. Full 7-table roadmap recorded (Users,
+   RefreshTokens, Integrations, Subscriptions, Entitlements, Usage, ExecutionAudit) with each
+   table assigned to the phase that actually needs it - F002 creates only Users, RefreshTokens,
+   Integrations.
+3. Token lifetimes: access JWT 15 min, refresh token 30 days - fixed values used consistently in
+   code, config, docs, and tests.
+4. Public auth routes: `/register`, `/login`, `/refresh`, `/logout` skip the Authorizer at the
+   gateway boundary but are not unauthenticated - `/refresh`/`/logout` validate the refresh token
+   against server-side state directly. All other endpoints require the Authorizer; future
+   exceptions (e.g. Stripe webhook signature verification) must be explicitly documented when that
+   endpoint is actually built, never added silently.
+5. Lambda Authorizer response caching: disabled for V1 (TTL=0). Authorizer returns identity
+   (`userId`) only - never caches or resolves entitlement/subscription state.
+
+### Blockers Found
+None. F001 has no AWS dependency (InMemory-only per D3); all five decisions take effect starting
+at F002, not F001.
+
+### Next Session
+`/epcc-code F001` - all architecture decisions for F001 and F002 are now closed.
+
+---
+
+## Session 5: CODE (F001) - 2026-09-12
+
+### Summary
+Implemented F001 (SaaS Auth Foundation) exactly per the approved plan, F002/F003/F004 untouched.
+Before coding, corrected wording in `EPCC_PLAN.md` that could be misread as F003's entitlement/
+usage work already existing (it does not) - see that file's top banner and its Session-3-referenced
+correction note.
+
+### Files Changed
+- `pom.xml` - added `common/common-platform` and `services/platform-service` modules
+- `common/common-platform/` - new module: `pom.xml` + domain (`user`, `token`) + application
+  (`auth`) + `config` + `infrastructure` (`security`, `token`) main sources, plus `support`
+  (InMemory test doubles) and unit tests under `src/test/java`
+- `services/platform-service/` - new module: `pom.xml`, `PlatformServiceApplication`, `api`
+  (`AuthController`, `PlatformExceptionHandler`, `dto/*`), `application.yml`, controller tests
+
+### Architecture Implemented
+- `common-platform`: `User`/`UserId`/`UserRepository`/`PasswordHasher` (domain/user);
+  `RefreshToken`/`RefreshTokenRepository`/`AccessTokenService`/`AccessTokenClaims`/
+  `RefreshTokenGenerator`/`RefreshTokenHasher` (domain/token); `RegisterUserUseCase`/`LoginUseCase`/
+  `RefreshUseCase`/`LogoutUseCase`/`RefreshTokenService`/`TokenPair` (application/auth);
+  `BCryptPasswordHasher`/`JwtAccessTokenService` (jjwt 0.12.6, HS256)/
+  `SecureRandomRefreshTokenGenerator` (256-bit)/`Sha256RefreshTokenHasher` (infrastructure).
+  15-min access TTL, 30-day refresh TTL, single-use rotation with family-wide reuse-detection
+  revocation - all per D1 (final).
+- `platform-service`: `AuthController` (`/api/v1/auth/{register,login,refresh,logout}`, all public
+  at this layer per D2 - no Authorizer exists yet, none was added), `PlatformExceptionHandler`
+  (self-contained error shape, deliberately not common-core's `ErrorCode` - that reconciliation is
+  the still-open MCP-contracts gap, out of scope here).
+- No AWS dependency anywhere in this code - `InMemory*` repositories live in
+  `common-platform/src/test/java`, never on the main classpath. `platform-service` cannot start
+  end-to-end yet (no production repository bean exists) - this is expected per F002 being unbuilt.
+
+### Tests Added
+22 tests, all passing: `JwtAccessTokenServiceTest` (4: valid, expired, malformed, bad signature),
+`RefreshTokenServiceTest` (6: new session, rotation, expiry, reuse-detection + family revocation,
+logout-then-refresh, unknown token), `RegisterUserUseCaseTest` (3), `LoginUseCaseTest` (3),
+`AuthControllerTest` (6, `@WebMvcTest` with mocked use cases).
+
+### Build/Test Results
+`mvn -pl common/common-platform,services/platform-service -am install`: BUILD SUCCESS, 22/22 tests
+passing. Full-reactor `mvn test -fae`: `common-core`, `common-lusha`, `common-mailchimp`,
+`common-platform`, `mailchimp-service`, `lusha-service`, `platform-service` all SUCCESS;
+`common-knowledge` fails as before (pre-existing JDK17-vs-21 constraint, unrelated to this work) -
+no regression introduced.
+
+### Deviations From the Approved Plan
+1. The implementation request listed `DynamoDbUserRepository` under "F001 scope," contradicting
+   D3/F002-task-1 in the approved plan. Resolved by following D3 as written (F001 stayed AWS-free)
+   rather than silently expanding scope either way - flagged to the user in the completion report.
+2. Skipped a full cross-module `@SpringBootTest` HTTP-integration test (would need a test-jar
+   dependency from `platform-service` on `common-platform`'s test sources); business logic is
+   covered by `common-platform`'s unit tests and HTTP wiring by `AuthControllerTest`'s `@WebMvcTest`
+   slice with mocked use cases instead. `common-platform`'s `pom.xml` already has the `test-jar`
+   plugin execution wired in case this is wanted for F002's own integration tests.
+
+### New Blockers Discovered
+None. `platform-service` compiles and its own tests pass; it simply cannot run as a standalone
+deployed service yet (no production repository bean), which is the expected state before F002.
+
+### Next Session
+F002 (Minimal AWS Control Plane) is next per implementation order - not started.
+
+---
