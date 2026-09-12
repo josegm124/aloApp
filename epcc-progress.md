@@ -226,3 +226,42 @@ deployed service yet (no production repository bean), which is the expected stat
 F002 (Minimal AWS Control Plane) is next per implementation order - not started.
 
 ---
+
+## Session 6: F001 FREEZE - 2026-09-12
+
+### Summary
+User approved F001 as implemented, confirmed `DynamoDbUserRepository` stays out of F001 (F002 as
+planned) and the skipped cross-module `@SpringBootTest` is accepted, then asked for one final
+verification before freezing: refresh-token family semantics across multiple simultaneous sessions
+for the same user (e.g. laptop + mobile).
+
+### Verification Performed
+Read `RefreshTokenService` and `InMemoryRefreshTokenRepository` end to end:
+- `startNewSession` mints a fresh `familyId` (UUID) on every call - each login/session gets its
+  own family.
+- `rotate` reuses the existing token's `familyId` - rotation never crosses families.
+- Reuse detection and logout both call `repository.revokeFamily(familyId)`, which filters strictly
+  by `familyId` equality with no per-user sweep - neither path can touch a different family, even
+  for the same user.
+- No "revoke all sessions for a user" method exists anywhere, confirming "logout all devices" is
+  correctly NOT part of F001.
+
+This matched the required semantics exactly, but no existing test exercised two simultaneous
+families for one user - added two tests to `RefreshTokenServiceTest` to prove it concretely rather
+than rely on code reading alone:
+- `logoutOnOneSessionDoesNotRevokeAnUnrelatedSessionForTheSameUser` (the laptop/mobile logout example)
+- `reuseDetectionInOneFamilyDoesNotRevokeAnUnrelatedFamilyForTheSameUser` (the reuse-detection example)
+
+### Build/Test Results
+`mvn -pl common/common-platform,services/platform-service -am install`: BUILD SUCCESS, **24/24**
+tests passing (18 in common-platform, up from 16; 6 in platform-service, unchanged).
+
+### F001 Status: ✅ COMPLETE AND FROZEN
+No further changes to F001 planned. `DynamoDbUserRepository` and the cross-module integration test
+remain explicitly out of scope, per this approval.
+
+### Next Session
+Begin F002 (Minimal AWS Control Plane) - not started yet, per explicit instruction not to begin it
+in this session.
+
+---

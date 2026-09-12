@@ -112,6 +112,45 @@ class RefreshTokenServiceTest {
     }
 
     @Test
+    void logoutOnOneSessionDoesNotRevokeAnUnrelatedSessionForTheSameUser() {
+        // Same user, two independent sessions (e.g. laptop + mobile) - each startNewSession call
+        // mints its own familyId, so they must not be able to affect each other.
+        Instant t0 = Instant.parse("2026-01-01T00:00:00Z");
+        UserId userId = UserId.generate();
+        TokenPair laptop = serviceAt(t0).startNewSession(userId);
+        TokenPair mobile = serviceAt(t0.plusSeconds(1)).startNewSession(userId);
+
+        serviceAt(t0.plusSeconds(30)).revokeSession(laptop.refreshToken());
+
+        assertThatThrownBy(() -> serviceAt(t0.plusSeconds(60)).rotate(laptop.refreshToken()))
+                .isInstanceOf(InvalidRefreshTokenException.class);
+
+        // The unrelated mobile session is untouched: it can still rotate successfully.
+        TokenPair rotatedMobile = serviceAt(t0.plusSeconds(60)).rotate(mobile.refreshToken());
+        assertThat(rotatedMobile.refreshToken()).isNotBlank();
+    }
+
+    @Test
+    void reuseDetectionInOneFamilyDoesNotRevokeAnUnrelatedFamilyForTheSameUser() {
+        Instant t0 = Instant.parse("2026-01-01T00:00:00Z");
+        UserId userId = UserId.generate();
+        TokenPair laptop = serviceAt(t0).startNewSession(userId);
+        TokenPair mobile = serviceAt(t0.plusSeconds(1)).startNewSession(userId);
+
+        // Rotate laptop's family once, then reuse the superseded token to trigger reuse detection.
+        serviceAt(t0.plusSeconds(10)).rotate(laptop.refreshToken());
+        assertThatThrownBy(() -> serviceAt(t0.plusSeconds(20)).rotate(laptop.refreshToken()))
+                .isInstanceOf(InvalidRefreshTokenException.class)
+                .extracting(e -> ((InvalidRefreshTokenException) e).reason())
+                .isEqualTo(Reason.REUSE_DETECTED);
+
+        // Mobile's family is a different family entirely - reuse detection in laptop's family
+        // must not have revoked it.
+        TokenPair rotatedMobile = serviceAt(t0.plusSeconds(30)).rotate(mobile.refreshToken());
+        assertThat(rotatedMobile.refreshToken()).isNotBlank();
+    }
+
+    @Test
     void unknownRefreshTokenIsRejected() {
         Instant t0 = Instant.parse("2026-01-01T00:00:00Z");
 

@@ -30,7 +30,7 @@
         "InMemoryUserRepository/InMemoryRefreshTokenRepository are documented as unit-test-only, never production"
       ],
       "status": "complete",
-      "_implementationNote": "Implemented 2026-09-12: common/common-platform + services/platform-service, 22 tests passing (mvn install/test green). See epcc-progress.md Session 5. Deviation: DynamoDbUserRepository was NOT built here (kept in F002 per D3) despite being listed in the implementation request - reported, not silently resolved either way.",
+      "_implementationNote": "Implemented 2026-09-12, FROZEN in Session 6: common/common-platform + services/platform-service, 24 tests passing (mvn install/test green - 18 common-platform incl. 2 multi-family-isolation tests added during freeze verification, 6 platform-service). DynamoDbUserRepository confirmed staying in F002 (user-approved); cross-module @SpringBootTest confirmed accepted as skipped. See epcc-progress.md Sessions 5-6.",
       "subtasks": [
         {"name": "Scaffold common/common-platform module", "estimatedHours": 1, "status": "done"},
         {"name": "User domain model + UserId + UserRepository port", "estimatedHours": 1, "status": "done"},
