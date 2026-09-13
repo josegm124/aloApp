@@ -67,7 +67,8 @@ class LushaHttpClientTest {
                 1000,
                 100,
                 maxRetries,
-                Duration.ofMillis(5));
+                Duration.ofMillis(5),
+                null);
     }
 
     private LushaHttpClient buildClient(LushaProperties properties) {
@@ -372,5 +373,54 @@ class LushaHttpClientTest {
         server.takeRequest(); // discovery
         JsonNode body = JSON.readTree(server.takeRequest().getBody().readUtf8());
         assertThat(body.at("/filters/contacts/include/seniorityIds/0").asInt()).isEqualTo(4);
+    }
+
+    @Test
+    @DisplayName("a search preview keeps the per-contact, per-field canReveal breakdown, not just the summed total")
+    void searchPreservesPerContactCanRevealBreakdown() {
+        server.enqueue(
+                json(
+                        """
+                        {"requestId":"r1","results":[
+                           {"id":"670138733",
+                            "canReveal":[{"field":"emails","credits":1},{"field":"phones","credits":2}]}]}"""));
+
+        ProspectSearchResult result = client.search(jobTitleCriteria(), 0, 50);
+
+        assertThat(result.canRevealByContactId().get("670138733"))
+                .containsEntry(RevealField.EMAILS, 1)
+                .containsEntry(RevealField.PHONES, 2);
+    }
+
+    @Test
+    @DisplayName("account usage maps the live-discovered field names, never inventing a creditScope")
+    void getCreditUsageMapsRealFieldNames() {
+        server.enqueue(
+                json(
+                        """
+                        {"credits":{"total":14411,"used":13463,"remaining":948},
+                         "rateLimits":{"minute":{"limit":50,"used":1,"remaining":49,"resetsAt":"2026-09-13T20:04:47.594Z"}},
+                         "plan":{"category":"professional","renewalType":"year"},
+                         "pricing":{"revealEmail":{"credits":1,"perQuantity":1,"tools":["contacts_search"]}}}"""));
+
+        var usage = client.getCreditUsage();
+
+        assertThat(usage.creditsTotal()).isEqualTo(14411L);
+        assertThat(usage.creditsUsed()).isEqualTo(13463L);
+        assertThat(usage.creditsAvailable()).isEqualTo(948L);
+        assertThat(usage.creditScope()).isEqualTo(com.cead.prospect.domain.model.lusha.CreditScope.UNKNOWN);
+    }
+
+    @Test
+    @DisplayName("account usage is a GET request carrying the api_key header, never a query parameter")
+    void getCreditUsageIsAGetRequestWithApiKeyHeader() throws InterruptedException {
+        server.enqueue(json("{\"credits\":{\"total\":100,\"used\":0,\"remaining\":100}}"));
+
+        client.getCreditUsage();
+
+        RecordedRequest request = server.takeRequest();
+        assertThat(request.getMethod()).isEqualTo("GET");
+        assertThat(request.getHeader("api_key")).isEqualTo("secret-key");
+        assertThat(request.getPath()).doesNotContain("secret-key");
     }
 }

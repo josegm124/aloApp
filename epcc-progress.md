@@ -1179,3 +1179,78 @@ criteria replacing the two blocking ones). No source code changed.
 
 ### F005 Status: 🔶 READY FOR IMPLEMENTATION - both discovery blockers resolved as design decisions;
 implementation has not yet started, pending an explicit instruction to begin.
+
+---
+
+## Session 16: F005 Lusha Vertical Slice Implemented - 2026-09-13
+
+### Summary
+Implemented F005 (Java/CDK only - `mcp/lusha-mcp`'s SaaS adapter was not built). Followed F003's
+reference pattern exactly. F001-F004A stayed functionally frozen and their regression suites are
+unchanged (mailchimp-service 33/33, gmail-service 29/29, common-platform 39/39, platform-cdk 9/9).
+Full detail in `EPCC_PLAN.md` §14.
+
+### What Was Reused Unchanged
+`LushaClient`/`LushaHttpClient` (the pre-existing local-mode V3 adapter already modeled search/
+preview -> enrich/reveal with per-contact `canReveal`/`billing.creditsCharged` - closer to F005's
+discovered model than expected), `ProspectSearchCriteria`/`RevealField`/filter catalog/request
+mapper, F004A's `UsageChecker`, F002's `IntegrationMetadataRepository`/`SecretStore`, F003's exact
+SaaS-secret-provider/Lambda-context/thin-handler/envelope pattern.
+
+### What Was Built New
+`common-lusha`: `CreditScope`, `ProviderCreditUsage`, and a new `application.lusha.saas` package
+(`SearchContactsUseCase`, `GetLushaCreditUsageUseCase`, `QuoteContactRevealUseCase`,
+`RevealContactsUseCase`, `ContactRevealSelection`, `RevealCostEstimator`, 3 new exceptions).
+`common-platform`: `ProviderUsageInfo`, plus additive fields on `SaasSuccessResponse`/`SaasError`
+(both `@JsonInclude(NON_NULL)` - verified byte-for-byte unchanged for Mailchimp/Gmail).
+`services/lusha-service`: `SaasLushaSecretProvider`/`CurrentLushaUser` (mirrors F003's Mailchimp
+pattern), `LushaLambdaContext`, and 4 protected Lambda handlers (`GET /lusha/usage`,
+`POST /lusha/search`, `POST /lusha/reveal/quote`, `POST /lusha/reveal`). CDK: 4 new Lambda
+functions + routes on the existing tables/secrets (no new DynamoDB table, no new secret).
+
+### Additive-Only Extension, Verified
+`ProspectSearchResult` gained `canRevealByContactId` (preserves per-field cost the existing
+`Prospect.estimatedRevealCredits()` collapses into one summed total) without touching the shared
+common-core `Prospect` type Mailchimp's contact-import feature also uses - confirmed via
+`grep`-checked blast radius before choosing this over extending `Prospect` directly.
+
+### Design Decisions Made (Not Explicit in the Request)
+1. `getCreditUsage` is uncached - always a fresh read, never a stale snapshot trusted for a spend
+   decision. Simpler and safer than the optional cache the spec allowed.
+2. Quote/reveal requests carry the caller-resent `canReveal` breakdown from a prior search, rather
+   than aloApp remembering search results server-side - keeps the backend fully stateless (no
+   DynamoDB cache, no server-side ledger) while still supporting per-field, not just per-contact,
+   cost estimation.
+3. `/lusha/usage` and `/lusha/reveal/quote` are **not** metered against aloApp's own quota (by
+   analogy with Gmail's F004 non-metered account-management routes); `/lusha/search` and
+   `/lusha/reveal` are metered (F004A reserve/release, unchanged).
+4. `mcp/lusha-mcp`'s SaaS adapter was not built - recorded as a requirement for future work, not
+   implemented.
+
+### Credit-Safety Enforcement Order (revealContacts)
+Fields present -> `confirmSpend=true` (else `CREDIT_CONFIRMATION_REQUIRED`) -> recomputed estimate
+<= `maxCredits` (else `CREDIT_COST_CHANGED` with `quotedCredits`/`currentRequiredCredits`) -> live
+`creditsAvailable` >= estimate (else `PROVIDER_CREDITS_EXHAUSTED`) -> only then `enrich` (unchanged,
+never retried). Every one of these failures releases the aloApp usage reservation, exactly like a
+downstream provider failure already does for Mailchimp/Gmail.
+
+### Tests/Build Results
+common-lusha 44 (was 25); lusha-service 31 (was 6); common-platform 39 (unchanged);
+mailchimp-service 33 (unchanged); gmail-service 29 (unchanged); platform-cdk 9 (2 pre-existing
+tests updated for the new Lambda/Method counts, mechanically - 14->18 functions, 8->12 protected
+Methods). Full reactor regression (`mvn test -fae`) clean except the pre-existing, unrelated
+`common-knowledge` JDK17-vs-21 failure. No real Lusha API call was made anywhere in this session -
+every test uses `StubLushaClient` or a synthetic MockWebServer/JSON fixture.
+
+### Remaining Blockers / Deferred Items
+`TABLE_READ_BILLING_SEMANTICS` stays `DEFERRED` (Workspace Tables out of scope by design, not
+touched). The account-usage HTTP route stays NON-AUTHORITATIVE/configurable
+(`LushaProperties.accountUsagePath`) - real route unconfirmed even after live discovery.
+`mcp/lusha-mcp`'s SaaS adapter is unbuilt. No Lusha "connect" endpoint exists (same gap Mailchimp
+has always had).
+
+### Files Changed
+See `EPCC_PLAN.md` §14 point 1 for the full list (17 new files, 17 modified files across
+common-lusha, common-platform, services/lusha-service, infra/platform-cdk, plus 3 pom.xml updates).
+
+### F005 Status: ✅ COMPLETE (Java/CDK implementation). No feature was started after F005.

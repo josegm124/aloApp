@@ -858,3 +858,151 @@ own quota, and provider-credit reporting. Workspace Tables stay out of core scop
 **F005 is now sized and ready for implementation to begin**, pending an explicit instruction to
 start writing `common-lusha`/`services/lusha-service`/`mcp/lusha-mcp` code - this section resolves
 the two blockers as design decisions; it does not itself begin that implementation.
+
+## 14. F005 — Lusha Vertical Slice — ✅ IMPLEMENTED (Java/CDK; MCP not built)
+
+Implemented 2026-09-13, following F003's reference pattern. F001-F004A stayed functionally frozen;
+Mailchimp/Gmail's own regression suites (33/33, 29/29) are unchanged. `mcp/lusha-mcp`'s production
+SaaS adapter was **not** built in this pass - the spec's MCP constraints are recorded here as a
+requirement for that future work, not implemented code (see "MCP architecture" below).
+
+**Reused as-is, not duplicated.** `LushaClient`/`LushaHttpClient` (V3 adapter, already modeled on
+search/preview → enrich/reveal with `ContactPreview.canReveal`/`Billing.creditsCharged` - this
+pre-existing local-mode code turned out to already match F005's V3 discovery closely),
+`ProspectSearchCriteria`/`RevealField`/`LushaFilterCatalog`/`LushaRequestMapper`, F004A's
+`UsageChecker` (unchanged, not touched), F002's `IntegrationMetadataRepository`/`SecretStore`, and
+F003's exact SaaS-secret-provider/Lambda-context/thin-handler/response-envelope pattern.
+
+**1. Files changed.** New: `common-lusha`'s `domain/model/lusha/{CreditScope,ProviderCreditUsage}`;
+a new `application/lusha/saas` package (4 use cases + `ContactRevealSelection` +
+`RevealCostEstimator` + 3 new exceptions); `common-platform`'s `response/ProviderUsageInfo`;
+`services/lusha-service`'s `saas/{CurrentLushaUser,SaasLushaSecretProvider}` and
+`lambda/{LushaLambdaContext,LushaAuthorizerContext,LushaLambdaJson,MalformedRequestException,
+LushaLambdaResponses,LushaRevealFields,LushaSearchLambda{Request,Data},LushaQuoteLambda{Request,Data},
+LushaRevealLambda{Request,Data},Lusha{Usage,Search,RevealQuote,Reveal}LambdaHandler}`. Modified
+additively: `LushaClient` (+`getCreditUsage()`), `ProspectSearchResult` (+`canRevealByContactId`),
+`LushaDtos`/`LushaResponseMapper`/`LushaHttpClient`/`LushaProperties` (account-usage support),
+`SaasSuccessResponse`/`SaasError` (+`providerUsage`/+`quotedCredits`/`currentRequiredCredits`, both
+`@JsonInclude(NON_NULL)` so Mailchimp/Gmail's JSON is byte-for-byte unchanged), both `StubLushaClient`
+copies, `PlatformStack`/`PlatformStackTest` (CDK), 3 pom.xml files (test-jar wiring).
+
+**2. Lusha module structure.** `common-lusha` (domain capabilities + provider adapter, no
+common-platform dependency - mirrors `common-mailchimp`) → `services/lusha-service` (SaaS plumbing:
+secret provider, Lambda context/handlers, depends on `common-platform` - mirrors
+`services/mailchimp-service` exactly). No `mcp/lusha-mcp` SaaS changes in this pass.
+
+**3. Account-usage implementation.** `LushaClient.getCreditUsage()` → `LushaHttpClient` issues a
+plain `GET` (never billed, matching the live discovery) to `properties.accountUsagePath()` -
+**NON-AUTHORITATIVE and configurable**, exactly like F004A's `CalendarMonthUsagePeriodProvider`
+precedent: the real HTTP route could not be confirmed even via live tool discovery (§13.1), so it
+is never hardcoded as fact. Response fields (`credits.{total,used,remaining}`,
+`rateLimits`, `plan`, `pricing`) match the real, live-discovered shape exactly (§13.1). Authoritative
+for credits available/used/scope; never written to DynamoDB.
+
+**4. Search/preview implementation.** `searchContacts` (`SearchContactsUseCase`) rejects an empty
+filter before any call (reusing `ProspectSearchCriteria.isEmpty()`), then calls `LushaClient.search`
+unchanged. Search's own `creditsCharged` is surfaced in `providerUsage` - **never described as
+free**. Preview data exposes only pre-reveal `Prospect` fields (email/phone are structurally null
+until enrich) plus the exact per-contact, per-field `canReveal` breakdown - stable Lusha contact ids
+are preserved end-to-end for later reveal/enrich.
+
+**5. Quote model.** `quoteContactReveal` (`QuoteContactRevealUseCase`) is a pure aloApp estimate:
+sums `canReveal` credits for exactly the requested fields (via `RevealCostEstimator`, shared with
+reveal so a quote and the reveal it approves are computed identically) plus one fresh, uncached
+`getCreditUsage()` call. Never calls `enrich`. `requiresConfirmation` is false only when the
+estimate is zero.
+
+**6. Confirmation/maxCredits enforcement.** `revealContacts` (`RevealContactsUseCase`) checks, in
+order, before any provider call: fields present → `confirmSpend=true` (else
+`CreditConfirmationRequiredException`) → recomputed estimate ≤ `maxCredits` (else
+`CreditCostChangedException(quotedCredits, currentRequiredCredits)`) → live `creditsAvailable` ≥
+estimate (else `ProviderCreditsExhaustedException`). Only then is `LushaClient.enrich` called -
+exactly once, never retried (unchanged `LushaHttpClient` behavior).
+
+**7. Reveal/enrich implementation.** Uses provider ids from search/preview; batches through the
+existing `enrich(contactIds, reveal)` unchanged (existing 100-id cap enforced there, not
+re-implemented). No new batch-size assumption was introduced.
+
+**8. Provider credit reporting.** Post-execution `providerUsage` carries `estimatedCredits`
+(aloApp's pre-flight number) and `creditsCharged` (Lusha's actual `billing.creditsCharged`) as
+distinct fields, plus a second, post-execution `getCreditUsage()` read for `creditsRemaining` - two
+`getCreditUsage()` calls per reveal (pre-flight availability + post-execution remaining), justified
+because reveal is the one genuinely material, explicitly-confirmed, infrequent action - not a
+trivial call this would over-poll.
+
+**9. creditScope behavior.** Always read from `ProviderCreditUsage.creditScope()`, which
+`LushaResponseMapper.toProviderCreditUsage` sets to `UNKNOWN` unconditionally (the live account-usage
+response has no scope field) - never inferred or guessed, exactly as designed in §13.2.
+
+**10. aloApp usage integration.** `UsageChecker` reused with zero changes. **Design decision, not
+in the original spec text verbatim**: `/lusha/search` and `/lusha/reveal` are metered (reserve/
+release, one unit per business action, internal `enrich` batching never multiplies it - tested);
+`/lusha/usage` and `/lusha/reveal/quote` are **not** metered, by direct analogy with Gmail's F004
+non-metered account-management routes (checking a balance or getting a non-binding estimate is not
+itself the Lusha business action). All four routes still require an active `LUSHA` entitlement.
+
+**11. Structured response changes.** Additive only (see Files changed) - `SaasSuccessResponse`/
+`SaasError` gained optional fields, verified byte-for-byte unchanged for Mailchimp/Gmail via their
+full regression suites. New codes: `LUSHA_INTEGRATION_NOT_CONFIGURED` (409), `PROVIDER_CREDITS_EXHAUSTED`
+(402, covers both aloApp's own pre-flight check and Lusha's reactive in-band 402/`CreditRiskException`),
+`CREDIT_CONFIRMATION_REQUIRED` (409), `CREDIT_COST_CHANGED` (409, carries `quotedCredits`/
+`currentRequiredCredits`), `LUSHA_PROVIDER_UNAVAILABLE` (503, transport failure - `httpStatus==null`)
+vs. `LUSHA_PROVIDER_ERROR` (502, provider responded with an error). No raw provider stack trace is
+ever returned (unchanged `ProspectAutomationException` discipline).
+
+**12. MCP architecture — not built.** No `mcp/lusha-mcp` SaaS-mode changes were made in this pass;
+its existing local-mode `ensure_api_running` behavior is untouched. The constraints the spec placed
+on a future production Lusha MCP (call aloApp's HTTPS API with a Bearer aloApp JWT; never call Lusha
+directly or hold a Lusha API key; never bypass `maxCredits`; never auto-convert a quote into a
+reveal without explicit `confirmSpend`; no local backend spawning in SaaS mode) are recorded here as
+requirements for that work, mirroring how F003/F004 each deferred their own MCP SaaS-profile split
+at some point in their history - not a gap introduced by this feature.
+
+**13. Tests/build results.** `common-lusha`: 25 → 44 (this session already showed this progression
+mid-implementation; final count unchanged at 44 for this module - 9 use-case classes' worth of new
+tests plus 3 new `LushaHttpClientTest` cases). `lusha-service`: 6 → 31 (4 handler test classes,
+`LushaLambdaContextTest`, `SaasLushaSecretProviderTest`). `common-platform`: 39/39 unchanged.
+`mailchimp-service`: 33/33 unchanged. `gmail-service`: 29/29 unchanged. `platform-cdk` (built/tested
+separately, not part of the root reactor): 9/9, two pre-existing tests updated for the Lambda-function
+count (14→18) and protected-Method count (8→12), both mechanical, no new assertions weakened. Full
+reactor regression (`mvn test -fae`) clean except the pre-existing, unrelated `common-knowledge`
+JDK17-vs-21 failure.
+
+**14. Deviations from the request.**
+- `getCreditUsage` was implemented **uncached** (always a fresh provider read). The spec allowed a
+  timestamped-snapshot cache but did not require one; V1's call volume and the live-discovered rate
+  limits (50/min) do not need it, and an uncached read is strictly simpler and strictly safer for a
+  spend decision. No snapshot cache type was built.
+- The quote/reveal request shape requires the caller to resend the exact `canReveal` breakdown it
+  received from a prior search, rather than aloApp remembering it server-side. This was not spelled
+  out in the request's JSON examples; it was the necessary consequence of aloApp's backend staying
+  fully stateless across search → quote → reveal (no DynamoDB cache, no server-side search-result
+  ledger) while still being able to quote per-field, not just per-contact-total, cost. Documented in
+  `ContactRevealSelection`'s own javadoc.
+- `/lusha/usage` and `/lusha/reveal/quote` were made non-metered against aloApp's own quota (point
+  10 above) - a reasoned design choice by analogy with Gmail's F004 precedent, not explicit in the
+  spec text.
+- `mcp/lusha-mcp`'s SaaS-mode adapter was not built (point 12).
+
+**15. Live provider behavior still unverified.** Everything in §13.1's "still not confirmed" list
+remains unconfirmed: the real account-usage HTTP route, whether Data Waterfall is actually active on
+any given account, its differentiated pricing if so, and concrete provider id values from a live
+search (only synthetic/stubbed data was used in every test - no real Lusha API call was made during
+this implementation).
+
+**16. Real-credit tests not executed.** None were run, and none were needed to be: every test in
+this pass uses `StubLushaClient` or a synthetic MockWebServer/JSON fixture, never the real Lusha API
+- no real Lusha credits were spent implementing or testing F005.
+
+**17. Remaining blockers.** `TABLE_READ_BILLING_SEMANTICS` stays `DEFERRED` (Workspace Tables remain
+entirely out of scope, per design). The account-usage HTTP route remains an implementation-time
+confirmation before a real production deployment should be trusted. `mcp/lusha-mcp`'s SaaS adapter
+is unbuilt. No Lusha "connect" endpoint exists yet (same gap Mailchimp has always had - integration
+provisioning is assumed to exist by other means).
+
+**18. F005 acceptance criteria: satisfied**, against the criteria recorded in `epcc-features.json`
+- all eleven original criteria plus the six criteria added when the two discovery blockers were
+resolved. The two items explicitly deferred by this feature's own scope (Workspace Tables,
+`mcp/lusha-mcp`) are documented as such, not silently dropped.
+
+No other feature was started after F005.

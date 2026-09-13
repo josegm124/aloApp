@@ -28,8 +28,8 @@ import software.amazon.awscdk.services.secretsmanager.Secret;
 import software.constructs.Construct;
 
 /**
- * F002's Minimal AWS Control Plane, plus F003's first protected vertical slice (Mailchimp) and
- * F004's Gmail vertical slice.
+ * F002's Minimal AWS Control Plane, plus F003's first protected vertical slice (Mailchimp),
+ * F004's Gmail vertical slice, and F005's Lusha vertical slice.
  *
  * <p><b>Authorizer attachment, completed in F003.</b> F002 created and IAM-permissioned the
  * {@code JwtLambdaAuthorizerHandler} Lambda function but could not create the CDK
@@ -52,6 +52,8 @@ public class PlatformStack extends Stack {
                     "../../services/mailchimp-service/target/mailchimp-service-1.0.0-aws.jar");
     private static final String GMAIL_LAMBDA_JAR_PATH =
             System.getProperty("gmail.lambda.jar", "../../services/gmail-service/target/gmail-service-1.0.0-aws.jar");
+    private static final String LUSHA_LAMBDA_JAR_PATH =
+            System.getProperty("lusha.lambda.jar", "../../services/lusha-service/target/lusha-service-1.0.0-aws.jar");
 
     public PlatformStack(final Construct scope, final String id) {
         this(scope, id, null);
@@ -277,6 +279,48 @@ public class PlatformStack extends Stack {
 
         // Deliberately public - see this class's javadoc and F004 §6.
         gmail.addResource("oauth").addResource("callback").addMethod("GET", new LambdaIntegration(gmailCallbackFn));
+
+        // F005: Lusha Lambdas. Same rule as Mailchimp's/Gmail's - no JWT parsing here, the
+        // Authorizer already resolved userId. Lusha is single-account like Mailchimp (integrationId
+        // == provider == "LUSHA"), so its secret-read policy mirrors Mailchimp's readUserSecrets
+        // exactly - there is no F005 "connect" Lambda yet (out of this feature's scope, same as
+        // Mailchimp never got one either; integration provisioning is assumed to exist by other
+        // means).
+        Map<String, String> lushaEnv = new HashMap<>();
+        lushaEnv.put("APP_PLATFORM_AWS_REGION", getRegion());
+        lushaEnv.put("APP_PLATFORM_AWS_INTEGRATIONS_TABLE_NAME", integrationsTable.getTableName());
+        lushaEnv.put("APP_PLATFORM_AWS_CATALOG_ENTITLEMENTS_TABLE_NAME", entitlementsTable.getTableName());
+        lushaEnv.put("APP_PLATFORM_AWS_CATALOG_USAGE_TABLE_NAME", usageTable.getTableName());
+        lushaEnv.put("APP_PLATFORM_AWS_CATALOG_AUDIT_TABLE_NAME", auditTable.getTableName());
+        // LUSHA_MONTHLY_REQUEST_LIMIT is deliberately NOT set here, per §11's closure
+        // (LUSHA_MONTHLY_REQUEST_LIMIT=1000) being an aloApp business decision, not a stack default -
+        // EnvUsageLimitProvider fails fast rather than inventing one, same as Mailchimp/Gmail.
+        // app.lusha.account-usage-path is also left unset here - LushaProperties' own
+        // NON-AUTHORITATIVE default applies until the real route is confirmed (see F005 planning).
+
+        Function lushaUsageFn = lushaLambda("LushaUsageFunction", "LushaUsageLambdaHandler", lushaEnv, 30);
+        Function lushaSearchFn = lushaLambda("LushaSearchFunction", "LushaSearchLambdaHandler", lushaEnv, 60);
+        Function lushaRevealQuoteFn = lushaLambda("LushaRevealQuoteFunction", "LushaRevealQuoteLambdaHandler", lushaEnv, 30);
+        Function lushaRevealFn = lushaLambda("LushaRevealFunction", "LushaRevealLambdaHandler", lushaEnv, 60);
+
+        for (Function fn : new Function[] {lushaUsageFn, lushaSearchFn, lushaRevealQuoteFn, lushaRevealFn}) {
+            integrationsTable.grantReadData(fn);
+            entitlementsTable.grantReadData(fn);
+            auditTable.grantWriteData(fn);
+            fn.addToRolePolicy(readUserSecrets);
+        }
+        // Only the two metered business routes touch the usage counter (F005: usage/quote are
+        // deliberately non-metered account-management/preview checks - see the handlers' javadoc).
+        for (Function fn : new Function[] {lushaSearchFn, lushaRevealFn}) {
+            usageTable.grantReadWriteData(fn);
+        }
+
+        Resource lusha = api.getRoot().addResource("lusha");
+        lusha.addResource("usage").addMethod("GET", new LambdaIntegration(lushaUsageFn), protectedRoute);
+        lusha.addResource("search").addMethod("POST", new LambdaIntegration(lushaSearchFn), protectedRoute);
+        Resource lushaReveal = lusha.addResource("reveal");
+        lushaReveal.addResource("quote").addMethod("POST", new LambdaIntegration(lushaRevealQuoteFn), protectedRoute);
+        lushaReveal.addMethod("POST", new LambdaIntegration(lushaRevealFn), protectedRoute);
     }
 
     private Table usersTable() {
@@ -422,6 +466,17 @@ public class PlatformStack extends Stack {
                 .runtime(Runtime.JAVA_17)
                 .handler("com.cead.gmail.lambda." + handlerSimpleClassName + "::handleRequest")
                 .code(Code.fromAsset(GMAIL_LAMBDA_JAR_PATH))
+                .memorySize(512)
+                .timeout(Duration.seconds(timeoutSeconds))
+                .environment(env)
+                .build();
+    }
+
+    private Function lushaLambda(String id, String handlerSimpleClassName, Map<String, String> env, int timeoutSeconds) {
+        return Function.Builder.create(this, id)
+                .runtime(Runtime.JAVA_17)
+                .handler("com.cead.prospect.lambda." + handlerSimpleClassName + "::handleRequest")
+                .code(Code.fromAsset(LUSHA_LAMBDA_JAR_PATH))
                 .memorySize(512)
                 .timeout(Duration.seconds(timeoutSeconds))
                 .environment(env)

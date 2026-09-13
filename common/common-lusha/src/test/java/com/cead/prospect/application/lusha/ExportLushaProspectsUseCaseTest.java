@@ -52,7 +52,7 @@ class ExportLushaProspectsUseCaseTest {
         LushaProperties properties =
                 new LushaProperties(
                         null, Duration.ofSeconds(1), Duration.ofSeconds(1),
-                        50, 10, 1000, 100, 0, Duration.ofMillis(1));
+                        50, 10, 1000, 100, 0, Duration.ofMillis(1), null);
 
         ExecutionLogger executionLogger = new ExecutionLogger();
         LushaProspectFetcher fetcher =

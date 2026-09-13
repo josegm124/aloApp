@@ -18,6 +18,12 @@ import org.springframework.validation.annotation.Validated;
  * @param maxRecordsPerRequest hard ceiling on total contacts returned by one export
  * @param enrichBatchSize Lusha accepts at most 100 ids per enrich call
  * @param maxRetries retries are allowed for search (idempotent-ish) but never for enrich
+ * @param accountUsagePath the account-usage operation's path. <strong>NON-AUTHORITATIVE</strong>:
+ *     F005's live provider discovery (2026-09-13) could not confirm the real HTTP route (the
+ *     connected MCP tooling abstracts transport) - public documentation itself gives two
+ *     inconsistent candidates ({@code /v3/account/usage} vs {@code /account/usage}). Configurable
+ *     rather than hardcoded for exactly that reason; verify against the real provider/OpenAPI
+ *     material before relying on this in production, per F005's own STOP condition for this item.
  */
 @ConfigurationProperties(prefix = "app.lusha")
 @Validated
@@ -30,7 +36,8 @@ public record LushaProperties(
         @Min(1) int maxRecordsPerRequest,
         @Min(1) @Max(100) int enrichBatchSize,
         @Min(0) @Max(3) int maxRetries,
-        Duration retryInitialBackoff) {
+        Duration retryInitialBackoff,
+        String accountUsagePath) {
 
     public LushaProperties {
         baseUrl = (baseUrl == null || baseUrl.isBlank()) ? "https://api.lusha.com" : baseUrl;
@@ -38,5 +45,7 @@ public record LushaProperties(
         readTimeout = readTimeout == null ? Duration.ofSeconds(60) : readTimeout;
         retryInitialBackoff =
                 retryInitialBackoff == null ? Duration.ofSeconds(2) : retryInitialBackoff;
+        accountUsagePath =
+                accountUsagePath == null || accountUsagePath.isBlank() ? "/v3/account/usage" : accountUsagePath;
     }
 }

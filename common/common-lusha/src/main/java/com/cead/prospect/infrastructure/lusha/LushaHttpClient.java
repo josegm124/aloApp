@@ -9,6 +9,7 @@ import com.cead.prospect.domain.model.lusha.Prospect;
 import com.cead.prospect.domain.model.lusha.ProspectEnrichmentResult;
 import com.cead.prospect.domain.model.lusha.ProspectSearchCriteria;
 import com.cead.prospect.domain.model.lusha.ProspectSearchResult;
+import com.cead.prospect.domain.model.lusha.ProviderCreditUsage;
 import com.cead.prospect.domain.model.lusha.RevealField;
 import com.cead.prospect.exception.CreditRiskException;
 import com.cead.prospect.exception.ErrorCode;
@@ -19,6 +20,7 @@ import com.cead.prospect.infrastructure.http.RetryExecutor;
 import com.cead.prospect.infrastructure.http.RetrySpec;
 import com.cead.prospect.infrastructure.lusha.dto.LushaDtos;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -116,7 +118,7 @@ public class LushaHttpClient implements LushaClient {
                                         "lushaSearch"));
 
         if (response == null) {
-            return new ProspectSearchResult(null, List.of(), page, pageSize, 0, 0);
+            return new ProspectSearchResult(null, List.of(), page, pageSize, 0, 0, Map.of());
         }
         failIfInBandError(response.statusCode(), response.message(), "lushaSearch");
 
@@ -131,7 +133,8 @@ public class LushaHttpClient implements LushaClient {
                 page,
                 pageSize,
                 response.pagination() == null ? null : response.pagination().total(),
-                creditsOf(response.billing()));
+                creditsOf(response.billing()),
+                responseMapper.toCanRevealByContactId(response.results()));
     }
 
     @Override
@@ -205,6 +208,22 @@ public class LushaHttpClient implements LushaClient {
         return filterCatalog.values(filterType, query);
     }
 
+    @Override
+    public ProviderCreditUsage getCreditUsage() {
+        // Read-only, never billed (confirmed during F005's live discovery) - a plain GET, retried
+        // the same as search since nothing here can ever be double-charged.
+        LushaDtos.AccountUsageResponse response =
+                retryExecutor.execute(
+                        "lushaAccountUsage",
+                        RetrySpec.of(properties.maxRetries(), properties.retryInitialBackoff()),
+                        () -> call(() -> get(properties.accountUsagePath(), LushaDtos.AccountUsageResponse.class, "lushaAccountUsage"), "lushaAccountUsage"));
+
+        if (response != null) {
+            failIfInBandError(response.statusCode(), response.message(), "lushaAccountUsage");
+        }
+        return responseMapper.toProviderCreditUsage(response);
+    }
+
     private <T> T post(String path, Object body, Class<T> type, String operation) {
         return restClient
                 .post()
@@ -213,6 +232,22 @@ public class LushaHttpClient implements LushaClient {
                 .contentType(MediaType.APPLICATION_JSON)
                 .accept(MediaType.APPLICATION_JSON)
                 .body(body)
+                .retrieve()
+                .onStatus(
+                        HttpStatusCode::isError,
+                        (req, res) -> {
+                            throw errorTranslator.translate(
+                                    res, PROVIDER, operation, ErrorCode.EXTERNAL_API_ERROR);
+                        })
+                .body(type);
+    }
+
+    private <T> T get(String path, Class<T> type, String operation) {
+        return restClient
+                .get()
+                .uri(path)
+                .header(API_KEY_HEADER, apiKey())
+                .accept(MediaType.APPLICATION_JSON)
                 .retrieve()
                 .onStatus(
                         HttpStatusCode::isError,

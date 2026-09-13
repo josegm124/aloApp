@@ -44,12 +44,13 @@ class PlatformStackTest {
     }
 
     @Test
-    void createsFourteenLambdaFunctions() {
+    void createsEighteenLambdaFunctions() {
         Template template = synthesize();
         // register, login, refresh, logout, authorizer (F002) + mailchimp export, import (F003) +
         // 7 gmail functions (F004): accounts, messages, message-by-id, search, connect,
-        // disconnect, oauth-callback.
-        template.resourceCountIs("AWS::Lambda::Function", 14);
+        // disconnect, oauth-callback + 4 lusha functions (F005): usage, search, reveal-quote,
+        // reveal.
+        template.resourceCountIs("AWS::Lambda::Function", 18);
     }
 
     @Test
@@ -76,7 +77,7 @@ class PlatformStackTest {
     }
 
     @Test
-    void allProtectedMailchimpAndGmailMethodsReferenceTheAuthorizerAndRequireCustomAuth() {
+    void allProtectedMailchimpGmailAndLushaMethodsReferenceTheAuthorizerAndRequireCustomAuth() {
         Template template = synthesize();
         var customAuthMethods =
                 template.findResources(
@@ -86,8 +87,9 @@ class PlatformStackTest {
                                 Map.of("AuthorizationType", "CUSTOM", "AuthorizerId", Match.anyValue())));
         // Mailchimp: export, import (F003). Gmail: accounts (GET), connect (POST), disconnect
         // (DELETE), messages (GET), message-by-id (GET), search (GET) (F004) - oauth/callback is
-        // deliberately excluded, see fiveRoutesRemainPublic.
-        assertThat(customAuthMethods).hasSize(8);
+        // deliberately excluded, see fiveRoutesRemainPublic. Lusha: usage (GET), search (POST),
+        // reveal/quote (POST), reveal (POST) (F005) - all four protected, none public.
+        assertThat(customAuthMethods).hasSize(12);
     }
 
     @Test

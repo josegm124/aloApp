@@ -3,6 +3,7 @@ package com.cead.prospect.infrastructure.lusha.dto;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Wire-format types for the Lusha API v3.
@@ -162,4 +163,37 @@ public final class LushaDtos {
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record FilterValuesResponse(List<Object> values) {}
+
+    // ----------------------------------------------------------- account usage (F005)
+
+    /**
+     * Account usage response. Field names match what the live Lusha account actually returned
+     * during F005 discovery (2026-09-13) - not the conflicting candidate paths/shapes from
+     * documentation alone. {@code pricing} is intentionally loosely typed per action (see
+     * {@link PricingEntry}) since the set of billable actions is provider-defined and may grow.
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record AccountUsageResponse(
+            Credits credits,
+            RateLimits rateLimits,
+            Plan plan,
+            Map<String, PricingEntry> pricing,
+            Integer statusCode,
+            String message) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Credits(Long total, Long used, Long remaining) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record RateLimits(RateLimitWindow daily, RateLimitWindow hourly, RateLimitWindow minute) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record RateLimitWindow(Long limit, Long used, Long remaining, String resetsAt) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Plan(String category, String renewalType, String startDate, String endDate) {}
+
+    /** One billable action's pricing, e.g. {@code revealEmail -> {credits:1, perQuantity:1, ...}}. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record PricingEntry(Integer credits, Integer perQuantity, List<String> tools) {}
 }

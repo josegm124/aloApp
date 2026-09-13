@@ -43,6 +43,13 @@
             <groupId>org.springframework.security</groupId>
             <artifactId>spring-security-crypto</artifactId>
         </dependency>
+        <!-- F005: @JsonInclude on the additive providerUsage/quotedCredits response fields - the
+             response records themselves are serialized by each Lambda handler module, which already
+             depends on full Jackson; this module only needs the annotation types to compile. -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-annotations</artifactId>
+        </dependency>
 
         <dependency>
             <groupId>io.jsonwebtoken</groupId>

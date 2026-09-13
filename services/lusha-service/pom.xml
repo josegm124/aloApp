@@ -16,7 +16,10 @@
     <name>lusha-service</name>
     <description>
         Local backend API for Lusha prospecting, designed to be driven by an external LLM/MCP
-        client. Has no compile-time dependency on Mailchimp.
+        client. Has no compile-time dependency on Mailchimp. Also F005's protected vertical slice:
+        com.cead.prospect.lambda's thin Lambda handlers reuse common-lusha's SaaS use cases via a
+        WebApplicationType.NONE Spring bootstrap (no embedded server) - see LushaLambdaContext,
+        mirroring F003's MailchimpLambdaContext.
     </description>
 
     <dependencies>
@@ -30,15 +33,48 @@
             <artifactId>common-lusha</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <dependency>
+            <groupId>com.cead</groupId>
+            <artifactId>common-platform</artifactId>
+            <version>${project.version}</version>
+        </dependency>
 
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
 
+        <!-- F005: thin Lambda handlers (com.cead.prospect.lambda) - no full Spring Boot server. -->
+        <dependency>
+            <groupId>com.amazonaws</groupId>
+            <artifactId>aws-lambda-java-core</artifactId>
+            <version>1.4.0</version>
+        </dependency>
+        <dependency>
+            <groupId>com.amazonaws</groupId>
+            <artifactId>aws-lambda-java-events</artifactId>
+            <version>3.16.1</version>
+        </dependency>
+
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- StubLushaClient, for Lambda handler tests that never call the real Lusha API. -->
+        <dependency>
+            <groupId>com.cead</groupId>
+            <artifactId>common-lusha</artifactId>
+            <version>${project.version}</version>
+            <type>test-jar</type>
+            <scope>test</scope>
+        </dependency>
+        <!-- InMemoryEntitlementRepository/InMemoryUsageCounterRepository, for the same reason. -->
+        <dependency>
+            <groupId>com.cead</groupId>
+            <artifactId>common-platform</artifactId>
+            <version>${project.version}</version>
+            <type>test-jar</type>
             <scope>test</scope>
         </dependency>
     </dependencies>
@@ -48,6 +84,35 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+            <!-- Lambda deployment artifact for com.cead.prospect.lambda.* (F005), separate from the
+                 Spring Boot repackaged jar above - mirrors mailchimp-service's F003 setup. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-shade-plugin</artifactId>
+                <version>3.6.2</version>
+                <executions>
+                    <execution>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>shade</goal>
+                        </goals>
+                        <configuration>
+                            <shadedClassifierName>aws</shadedClassifierName>
+                            <shadedArtifactAttached>true</shadedArtifactAttached>
+                            <filters>
+                                <filter>
+                                    <artifact>*:*</artifact>
+                                    <excludes>
+                                        <exclude>META-INF/*.SF</exclude>
+                                        <exclude>META-INF/*.DSA</exclude>
+                                        <exclude>META-INF/*.RSA</exclude>
+                                    </excludes>
+                                </filter>
+                            </filters>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

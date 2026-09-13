@@ -4,6 +4,7 @@ import com.cead.prospect.domain.model.lusha.Prospect;
 import com.cead.prospect.domain.model.lusha.ProspectEnrichmentResult;
 import com.cead.prospect.domain.model.lusha.ProspectSearchCriteria;
 import com.cead.prospect.domain.model.lusha.ProspectSearchResult;
+import com.cead.prospect.domain.model.lusha.ProviderCreditUsage;
 import com.cead.prospect.domain.model.lusha.RevealField;
 import java.util.List;
 
@@ -42,6 +43,13 @@ public interface LushaClient {
      * before a paid search.
      */
     List<FilterValue> filterValues(String filterType, String query);
+
+    /**
+     * Reads the current account's live Lusha credit balance/plan/pricing - never consumes credits
+     * itself. This is provider-owned state: the result is a snapshot, never cached by this
+     * application as if it were an authoritative ledger (see {@link ProviderCreditUsage}).
+     */
+    ProviderCreditUsage getCreditUsage();
 
     /**
      * One accepted filter value. {@code id} is present for filters Lusha keys numerically (such as
