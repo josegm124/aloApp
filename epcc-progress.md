@@ -702,7 +702,7 @@ existing CDK test) still passes unchanged - confirms this holds for the new stat
 `common-gmail`: 41 unit tests (GmailAccountResolver, GmailAccessTokenResolver, all 7 use cases,
 GmailQueryBuilder, GmailIntegrationId normalization) + 3 DynamoDB Local IT for the new OAuth-state
 table (verified manually via the Testcontainers/Docker-29.x workaround, then reverted to the
-portable Testcontainers-based source before committing). `gmail-service`: 17 tests, including the
+portable Testcontainers-based source before committing). `gmail-service`: 21 tests (incl. a dedicated SearchEmailsLambdaHandlerTest added after an initial pass missed handler-level coverage for that one route), including the
 real-bootstrap `GmailLambdaContextTest` and per-handler entitlement/usage/audit/privacy assertions.
 `common-platform`: 31 (unchanged behavior, `EnvUsageLimitProviderTest` now lives here).
 `mailchimp-service`: 28 (unchanged behavior after the relocation). `platform-cdk`: 9 (7 tables, 14
