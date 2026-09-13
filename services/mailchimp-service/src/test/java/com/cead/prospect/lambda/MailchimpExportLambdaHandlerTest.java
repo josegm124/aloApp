@@ -10,6 +10,7 @@ import com.cead.platform.domain.entitlement.Entitlement;
 import com.cead.platform.domain.entitlement.EntitlementStatus;
 import com.cead.platform.domain.user.UserId;
 import com.cead.platform.support.FixedUsageLimitProvider;
+import com.cead.platform.support.FixedUsagePeriodProvider;
 import com.cead.platform.support.InMemoryAuditRepository;
 import com.cead.platform.support.InMemoryEntitlementRepository;
 import com.cead.platform.support.InMemoryUsageCounterRepository;
@@ -48,8 +49,9 @@ class MailchimpExportLambdaHandlerTest {
     private final Clock clock = Clock.fixed(Instant.parse("2026-09-15T00:00:00Z"), ZoneOffset.UTC);
     private final InMemoryEntitlementRepository entitlements = new InMemoryEntitlementRepository();
     private final EntitlementChecker entitlementChecker = new EntitlementChecker(entitlements);
+    private final InMemoryUsageCounterRepository usageCounters = new InMemoryUsageCounterRepository();
     private final UsageChecker usageChecker =
-            new UsageChecker(new InMemoryUsageCounterRepository(), new FixedUsageLimitProvider(100), clock);
+            new UsageChecker(usageCounters, new FixedUsageLimitProvider(100), new FixedUsagePeriodProvider());
     private final InMemoryAuditRepository audit = new InMemoryAuditRepository();
 
     private ExportMailchimpCampaignsUseCase useCaseFor(StubMailchimpClient client) {
@@ -177,7 +179,7 @@ class MailchimpExportLambdaHandlerTest {
         UserId userId = UserId.generate();
         entitlements.save(new Entitlement(userId, "MAILCHIMP", EntitlementStatus.ACTIVE));
         UsageChecker oneCallLimit =
-                new UsageChecker(new InMemoryUsageCounterRepository(), new FixedUsageLimitProvider(1), clock);
+                new UsageChecker(new InMemoryUsageCounterRepository(), new FixedUsageLimitProvider(1), new FixedUsagePeriodProvider());
         StubMailchimpClient client = new StubMailchimpClient().withSentCampaign("c1", "First");
         var handler = new MailchimpExportLambdaHandler(useCaseFor(client), entitlementChecker, oneCallLimit, audit, clock);
 
@@ -191,6 +193,38 @@ class MailchimpExportLambdaHandlerTest {
     }
 
     @Test
+    void successfulExportIncrementsUsageExactlyOnce() {
+        UserId userId = UserId.generate();
+        entitlements.save(new Entitlement(userId, "MAILCHIMP", EntitlementStatus.ACTIVE));
+        var handler =
+                new MailchimpExportLambdaHandler(
+                        useCaseFor(new StubMailchimpClient().withSentCampaign("c1", "First")),
+                        entitlementChecker,
+                        usageChecker,
+                        audit,
+                        clock);
+
+        handler.handleRequest(eventFor(userId.value(), "{\"campaignId\":\"c1\"}"), null);
+
+        assertThat(usageCounters.getUsed(userId, "MAILCHIMP", "TEST-PERIOD-1")).isEqualTo(1);
+    }
+
+    @Test
+    void downstreamProviderFailureReleasesTheReservation_usageEndsAtZero() {
+        UserId userId = UserId.generate();
+        entitlements.save(new Entitlement(userId, "MAILCHIMP", EntitlementStatus.ACTIVE));
+        var handler =
+                new MailchimpExportLambdaHandler(
+                        useCaseFor(new StubMailchimpClient()), entitlementChecker, usageChecker, audit, clock);
+
+        APIGatewayProxyResponseEvent response =
+                handler.handleRequest(eventFor(userId.value(), "{\"campaignId\":\"does-not-exist\"}"), null);
+
+        assertThat(response.getStatusCode()).isNotEqualTo(200);
+        assertThat(usageCounters.getUsed(userId, "MAILCHIMP", "TEST-PERIOD-1")).isZero();
+    }
+
+    @Test
     void malformedRequestBodyReturns400() {
         UserId userId = UserId.generate();
         entitlements.save(new Entitlement(userId, "MAILCHIMP", EntitlementStatus.ACTIVE));
@@ -201,5 +235,17 @@ class MailchimpExportLambdaHandlerTest {
 
         assertThat(response.getStatusCode()).isEqualTo(400);
         assertThat(response.getBody()).contains("VALIDATION_ERROR");
+    }
+
+    @Test
+    void malformedRequestBodyAlsoReleasesTheReservation() {
+        UserId userId = UserId.generate();
+        entitlements.save(new Entitlement(userId, "MAILCHIMP", EntitlementStatus.ACTIVE));
+        var handler =
+                new MailchimpExportLambdaHandler(useCaseFor(new StubMailchimpClient()), entitlementChecker, usageChecker, audit, clock);
+
+        handler.handleRequest(eventFor(userId.value(), "not-json"), null);
+
+        assertThat(usageCounters.getUsed(userId, "MAILCHIMP", "TEST-PERIOD-1")).isZero();
     }
 }

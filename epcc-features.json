@@ -153,6 +153,40 @@
         {"name": "CDK stack additions for gmail-service", "estimatedHours": 1, "status": "done"},
         {"name": "Tests: connect/list/disconnect, per-account scoping, revocation", "estimatedHours": 2, "status": "done"}
       ]
+    },
+    {
+      "id": "F004A",
+      "name": "Usage Semantics Correction",
+      "description": "Corrective, generic-platform-only feature: fixes the two confirmed contradictions between the shipped F003/F004 UsageChecker implementation and the closed V1 usage policy (EPCC_PLAN.md §11) - calendar-month period keying, and usage being incremented before business-action success is known - before a third product (Lusha) adopts the same pattern. F001-F004 stay functionally frozen except for the minimum changes this required. Does not start Lusha.",
+      "implementationOrder": 5,
+      "dependencies": ["F001", "F002", "F003", "F004"],
+      "blockedBy": ["F001", "F002", "F003", "F004"],
+      "estimatedHours": 6,
+      "planReference": "EPCC_PLAN.md#12-f004a--usage-semantics-correction",
+      "acceptanceCriteria": [
+        "UsageCounterRepository/UsageChecker expose reserve-then-release semantics, not check-then-unconditionally-increment",
+        "Only a successful billable business execution keeps its consumed unit - a downstream failure (missing secret, provider error, malformed post-parse data) releases it",
+        "Concurrent requests cannot collectively exceed the configured limit - verified against real DynamoDB Local under concurrent contention, not merely asserted",
+        "Period identity is supplied externally via a UsagePeriodProvider port - UsageChecker performs no YearMonth/calendar-month calculation itself",
+        "The wired period-provider implementation is explicitly documented as NON-AUTHORITATIVE pending real Stripe/subscription billing-cycle data",
+        "Lazy reset is preserved - no cron/EventBridge/table-wide reset job introduced",
+        "Mailchimp and Gmail handlers are updated to the new reserve/release flow with no other behavior change",
+        "Gmail's multi-account fan-out still reserves exactly one unit per user action, never once per connected account",
+        "Lusha is not started"
+      ],
+      "status": "complete",
+      "_stopConditionResolution": "A concrete STOP condition (naive check-then-increment-on-success reopens a real concurrency race - see this feature's own instructions) was raised to the user before implementation, with race condition/current-behavior/option-A/option-B/recommendation/complexity-impact all reported. The user approved Option A (atomic reserve-before-execution, atomic release-on-failure) over the simpler but weaker Option B. A second, narrower STOP condition (whether safe release idempotency requires a schema change or execution-level reservation id) was analyzed and found NOT to trigger: release is naturally idempotent (a floored, conditional decrement), and no double-release risk exists within one invocation (a boolean success flag guards the single release call site) - so no further escalation was needed. The one accepted, explicitly authorized V1 limitation is a hard Lambda crash/timeout between reserve and either commit-by-success or release-on-failure, which leaks that one reserved unit for the rest of the period; no persistent reservation/lease subsystem was built to close this, per the user's own instruction not to add that complexity unless strictly necessary.",
+      "_implementationNote": "Implemented 2026-09-13. common-platform: UsageCounterRepository.incrementAndGet replaced with reserve(userId, product, periodId, limit) (single conditional DynamoDB UpdateItem - SET used = if_not_exists(used,0) + :incr gated by attribute_not_exists(used) OR used < :limit, atomic and race-free by construction) and release(userId, product, periodId) (atomic, floored-at-zero decrement, never throws - a compensating action must never mask the failure that triggered it). New domain/usage/UsagePeriod + UsagePeriodProvider ports; UsageChecker.checkAndIncrement became reserve/release, with all period computation removed from UsageChecker itself. New infrastructure/usage/CalendarMonthUsagePeriodProvider - explicitly marked NON-AUTHORITATIVE in its own javadoc, a placeholder until real Stripe/subscription billing-anchor data exists; a future authoritative implementation is a drop-in Spring bean swap with zero change to UsageChecker/UsageCounterRepository/the DynamoDB schema (periodId stays an opaque string inside the existing productPeriod sort key). Every metered Mailchimp (export/import) and Gmail (list/get/search) Lambda handler now reserves immediately after its entitlement check and releases in its outer finally block only if the call did not reach success=true - both MailchimpLambdaContext and GmailLambdaContext's component scans updated to include the new infrastructure.usage package. Concurrency verified empirically: DynamoDbUsageCounterRepositoryIT.reserveNeverExceedsTheLimitUnderConcurrentContention runs 50 concurrent reservation attempts against a limit of 10 against real DynamoDB Local and confirms exactly 10 accepted/40 rejected every time (an in-memory companion test proves the same for InMemoryUsageCounterRepository's CAS-loop implementation). One pre-existing F004 Gmail design point was clarified (not changed) during this work: MultiAccountEmailSearch catches a per-account provider failure and returns it as a structured per-account error inside an otherwise-normal (non-throwing) result, by design, so a call where every selected account fails this way still returns HTTP 200 and consumes one usage unit - only a thrown failure (account not connected at all, malformed request, an unhandled provider exception) triggers release. This distinction is now explicitly tested, not just implicit. Tests: common-platform's UsageCheckerTest (9) + InMemoryUsageCounterRepositoryTest (3, new) + DynamoDbUsageCounterRepositoryIT (8, incl. the concurrency proof, verified manually via the session's established Testcontainers/Docker-29.x workaround then reverted to the portable source before committing); mailchimp-service +5 tests (successful-increments-once and downstream-failure-releases, both handlers); gmail-service +8 tests across List/Get/Search (successful-increments-once, downstream-failure-releases, the per-account-failure-still-consumes clarification, the multi-account-still-one-reservation proof). Full reactor regression clean except the pre-existing, unrelated common-knowledge JDK17-vs-21 failure. Lusha was not started.",
+      "subtasks": [
+        {"name": "STOP: analyze the concurrency implications of splitting check from increment; report race condition/options/recommendation to the user", "estimatedHours": 0.5, "status": "done"},
+        {"name": "UsagePeriod + UsagePeriodProvider domain ports; CalendarMonthUsagePeriodProvider (non-authoritative) implementation", "estimatedHours": 1, "status": "done"},
+        {"name": "UsageCounterRepository.reserve/release (DynamoDB: conditional atomic UpdateItem) + InMemoryUsageCounterRepository equivalent", "estimatedHours": 1.5, "status": "done"},
+        {"name": "UsageChecker.reserve/release (replaces checkAndIncrement)", "estimatedHours": 0.5, "status": "done"},
+        {"name": "Update Mailchimp export/import handlers to reserve-then-release-on-failure", "estimatedHours": 0.5, "status": "done"},
+        {"name": "Update Gmail list/get/search handlers to reserve-then-release-on-failure", "estimatedHours": 0.5, "status": "done"},
+        {"name": "Update MailchimpLambdaContext/GmailLambdaContext component scans for the new infrastructure.usage package", "estimatedHours": 0.25, "status": "done"},
+        {"name": "Tests: general (UsageChecker/UsageCounterRepository), Mailchimp, Gmail, period-abstraction, concurrency-under-contention", "estimatedHours": 1.25, "status": "done"}
+      ]
     }
   ],
   "deferred": [
@@ -185,12 +219,20 @@
       "planReference": "EPCC_PLAN.md#11-usage--commercial-policy--closed-v1"
     },
     {
-      "note": "CODE CONTRADICTION (not yet fixed, planning-only step 2026-09-13): UsageChecker.currentPeriod() (common-platform) keys usage periods by calendar month (YearMonth.now(clock)), but the closed usage policy (EPCC_PLAN.md §11) requires billing-cycle periods (periodStart/periodEnd per user) with the same lazy-reset mechanism, not calendar months. The lazy-reset approach itself (a new period key starts at zero, no cron sweep) stays valid - only the period-key computation needs to change, once real subscription/billing-anchor-date data exists (this repo has no Stripe/subscription integration yet). Fix this before relying on billing-cycle-accurate quotas in production.",
+      "note": "RESOLVED by F004A (2026-09-13, tests passing - see F004A._implementationNote). UsageChecker no longer computes a period itself; period identity now comes from an injected UsagePeriodProvider port. The WIRED implementation (CalendarMonthUsagePeriodProvider) is still calendar-month-based and explicitly marked NON-AUTHORITATIVE, since no Stripe/subscription billing-anchor data exists yet - that remaining gap is tracked separately below (a product/data dependency, not a code contradiction anymore). The architectural contradiction itself (period math hardwired inside UsageChecker, no seam for a real billing cycle later) is closed: a future authoritative implementation is a drop-in Spring bean swap.",
       "planReference": "EPCC_PLAN.md#11-usage--commercial-policy--closed-v1"
     },
     {
-      "note": "CODE CONTRADICTION (not yet fixed, planning-only step 2026-09-13): every F003/F004 Lambda handler calls UsageChecker.checkAndIncrement(...) BEFORE invoking its use case, so usage is consumed even when the business action then fails downstream (missing secret/integration not configured, provider error, malformed post-parse data) - contradicting the closed policy's 'count only a successful billable execution' rule (EPCC_PLAN.md §11). Entitlement-denied and pre-parse validation failures are unaffected (they fail before the increment call). Fixing this requires splitting UsageChecker into a read-only limit check plus a separate post-success increment call, and updating every existing Mailchimp/Gmail handler's call order accordingly - a real, if modest, redesign of the application-layer usage-check flow (the underlying UsageCounterRepository/DynamoDB atomic-counter storage does not need to change).",
+      "note": "RESOLVED by F004A (2026-09-13, tests passing - see F004A._implementationNote). UsageChecker.checkAndIncrement was replaced with reserve/release: every metered Mailchimp/Gmail handler reserves before its use case and releases in its finally block only on failure, so a downstream failure (missing secret, provider error, malformed post-parse data) no longer consumes quota. Concurrency was preserved correctly, not weakened, via an atomic conditional DynamoDB write (the reservation IS the enforcement point) rather than a naive read-then-decide gap - verified under real concurrent contention against DynamoDB Local.",
       "planReference": "EPCC_PLAN.md#11-usage--commercial-policy--closed-v1"
+    },
+    {
+      "note": "Accepted V1 limitation (F004A, 2026-09-13, explicitly authorized by the user rather than silently left as a gap): a Lambda that reserves one unit of usage and then hard-crashes or times out before reaching either the success path or the failure-path release call leaks that one reserved unit for the rest of the period - nothing reclaims it early. No cron/EventBridge sweep or persistent reservation/lease subsystem was built to close this, per explicit instruction not to add that complexity unless strictly necessary; no double-release or schema-change need was found (release is naturally idempotent - a floored, conditional decrement). Revisit only if real production leakage from actual Lambda timeouts/crashes turns out to be material once this is live.",
+      "planReference": "EPCC_PLAN.md#12-f004a--usage-semantics-correction"
+    },
+    {
+      "note": "Authoritative Stripe/subscription billing-cycle UsagePeriodProvider: DEFERRED UNTIL BILLING PHASE (F004A, 2026-09-13). CalendarMonthUsagePeriodProvider is a non-authoritative placeholder wired today - a real implementation reading a subscription's actual billing-anchor date is a drop-in Spring bean swap once Stripe/subscription persistence exists, with zero change needed to UsageChecker, UsageCounterRepository, or the DynamoDB schema.",
+      "planReference": "EPCC_PLAN.md#12-f004a--usage-semantics-correction"
     }
   ]
 }

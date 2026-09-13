@@ -56,11 +56,16 @@ public class SearchEmailsLambdaHandler implements RequestHandler<APIGatewayProxy
         String userIdValue = null;
         String executionId = "exec_" + UUID.randomUUID();
         boolean success = false;
+        UsageCheckResult usage = null;
         try {
             userIdValue = GmailAuthorizerContext.userId(event);
             UserId userId = new UserId(userIdValue);
             entitlementChecker.requireAccess(userId, PRODUCT);
-            UsageCheckResult usage = usageChecker.checkAndIncrement(userId, PRODUCT);
+            // F004A: reserve, not increment - see ListEmailsLambdaHandler's note. One user action
+            // (even a multi-account fan-out inside SearchEmailsUseCase) still reserves exactly one
+            // unit here - MultiAccountEmailSearch already fans out internally without touching
+            // UsageChecker per account.
+            usage = usageChecker.reserve(userId, PRODUCT);
 
             SearchEmailsCommand command =
                     new SearchEmailsCommand(
@@ -82,6 +87,9 @@ public class SearchEmailsLambdaHandler implements RequestHandler<APIGatewayProxy
         } catch (RuntimeException e) {
             return GmailLambdaResponses.mapException(e, executionId);
         } finally {
+            if (usage != null && !success) {
+                usageChecker.release(new UserId(userIdValue), PRODUCT, usage.period());
+            }
             if (userIdValue != null) {
                 auditRepository.record(new AuditRecord(userIdValue, executionId, PRODUCT, "search_emails", success, clock.instant()));
             }

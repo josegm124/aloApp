@@ -21,6 +21,7 @@ import com.cead.platform.domain.integration.IntegrationMetadata;
 import com.cead.platform.domain.integration.IntegrationStatus;
 import com.cead.platform.domain.user.UserId;
 import com.cead.platform.support.FixedUsageLimitProvider;
+import com.cead.platform.support.FixedUsagePeriodProvider;
 import com.cead.platform.support.InMemoryAuditRepository;
 import com.cead.platform.support.InMemoryEntitlementRepository;
 import com.cead.platform.support.InMemoryIntegrationMetadataRepository;
@@ -39,7 +40,8 @@ class ListEmailsLambdaHandlerTest {
     private final Clock clock = Clock.fixed(Instant.parse("2026-09-13T00:00:00Z"), ZoneOffset.UTC);
     private final InMemoryEntitlementRepository entitlements = new InMemoryEntitlementRepository();
     private final EntitlementChecker entitlementChecker = new EntitlementChecker(entitlements);
-    private final UsageChecker usageChecker = new UsageChecker(new InMemoryUsageCounterRepository(), new FixedUsageLimitProvider(100), clock);
+    private final InMemoryUsageCounterRepository usageCounters = new InMemoryUsageCounterRepository();
+    private final UsageChecker usageChecker = new UsageChecker(usageCounters, new FixedUsageLimitProvider(100), new FixedUsagePeriodProvider());
     private final InMemoryAuditRepository audit = new InMemoryAuditRepository();
     private final InMemoryIntegrationMetadataRepository integrations = new InMemoryIntegrationMetadataRepository();
     private final InMemorySecretStore secrets = new InMemorySecretStore();
@@ -108,7 +110,7 @@ class ListEmailsLambdaHandlerTest {
         UserId userId = UserId.generate();
         entitlements.save(new Entitlement(userId, "GMAIL", EntitlementStatus.ACTIVE));
         connect(userId, "a@example.com", "token-a");
-        UsageChecker oneCallLimit = new UsageChecker(new InMemoryUsageCounterRepository(), new FixedUsageLimitProvider(1), clock);
+        UsageChecker oneCallLimit = new UsageChecker(new InMemoryUsageCounterRepository(), new FixedUsageLimitProvider(1), new FixedUsagePeriodProvider());
         var handlerWithTightLimit = new ListEmailsLambdaHandler(useCase, entitlementChecker, oneCallLimit, audit, clock);
 
         handlerWithTightLimit.handleRequest(eventFor(userId.value(), null), null);
@@ -127,5 +129,51 @@ class ListEmailsLambdaHandlerTest {
 
         assertThat(response.getStatusCode()).isEqualTo(409);
         assertThat(response.getBody()).contains("GMAIL_ACCOUNT_NOT_CONNECTED");
+    }
+
+    @Test
+    void successfulListIncrementsUsageExactlyOnce() {
+        UserId userId = UserId.generate();
+        entitlements.save(new Entitlement(userId, "GMAIL", EntitlementStatus.ACTIVE));
+        connect(userId, "a@example.com", "token-a");
+        gmailClient.emailsByAccessToken.put("token-a", List.of(new EmailSummary("1", "t1", "a@example.com", "s", List.of(), "subj", Instant.EPOCH, false, "snip")));
+
+        handler.handleRequest(eventFor(userId.value(), null), null);
+
+        assertThat(usageCounters.getUsed(userId, "GMAIL", "TEST-PERIOD-1")).isEqualTo(1);
+    }
+
+    /**
+     * Documents an accepted, pre-existing (F004) design point rather than F004A behavior: a
+     * per-account provider failure is caught inside MultiAccountEmailSearch and returned as a
+     * structured per-account error in an otherwise-normal result, by design, so one broken
+     * connected account never blocks the caller's other accounts - see that class's javadoc. That
+     * means the business action itself still completes without throwing, so usage IS still
+     * consumed here even though zero emails came back for the (only) account. F004A did not
+     * change this - only whether a THROWN failure (see the next test) consumes usage.
+     */
+    @Test
+    void aPerAccountProviderFailureIsCaughtInternally_soUsageIsStillConsumed() {
+        UserId userId = UserId.generate();
+        entitlements.save(new Entitlement(userId, "GMAIL", EntitlementStatus.ACTIVE));
+        connect(userId, "a@example.com", "token-a");
+        gmailClient.deniedForAccessToken = "token-a";
+
+        APIGatewayProxyResponseEvent response = handler.handleRequest(eventFor(userId.value(), null), null);
+
+        assertThat(response.getStatusCode()).isEqualTo(200);
+        assertThat(response.getBody()).contains("GMAIL_PERMISSION_DENIED");
+        assertThat(usageCounters.getUsed(userId, "GMAIL", "TEST-PERIOD-1")).isEqualTo(1);
+    }
+
+    @Test
+    void accountNotConnectedThrowsBeforeAnyProviderCall_soUsageIsReleased() {
+        UserId userId = UserId.generate();
+        entitlements.save(new Entitlement(userId, "GMAIL", EntitlementStatus.ACTIVE));
+
+        APIGatewayProxyResponseEvent response = handler.handleRequest(eventFor(userId.value(), null), null);
+
+        assertThat(response.getStatusCode()).isEqualTo(409);
+        assertThat(usageCounters.getUsed(userId, "GMAIL", "TEST-PERIOD-1")).isZero();
     }
 }

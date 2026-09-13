@@ -850,3 +850,150 @@ the Lusha API-discovery task are available to pick up whenever usage/billing-cyc
 Lusha vertical slice is scheduled.
 
 ---
+
+## Session 12: F004A (Usage Semantics Correction) - 2026-09-13
+
+### Summary
+A small corrective, generic-platform-only feature: fixed the two contradictions Session 11 found
+between the shipped F003/F004 `UsageChecker` and the closed V1 usage policy - calendar-month period
+keying, and usage being incremented before business-action success is known - before Lusha adopts
+the same pattern. F001-F004 stayed functionally frozen except for the minimum changes this
+required. Lusha was explicitly not started.
+
+### STOP Condition Raised and Resolved
+Before writing any code, inspecting the requested "split check from increment" design surfaced a
+real concurrency problem: a naive check-(read-only)-then-execute-then-increment-on-success flow
+widens the gap between "check" and "count" from a near-instant read+write to the full duration of
+the provider/business operation, letting concurrent requests collectively exceed the configured
+limit. Reported to the user as an explicit STOP (race condition, current DynamoDB behavior, two
+options, a recommendation, complexity impact) rather than silently picking a design. The user
+approved Option A: an atomic reservation model (conditional DynamoDB write enforces the limit
+itself before execution; an atomic release compensates a failed execution) over the simpler but
+race-prone naive split.
+
+A second, narrower question the user raised proactively - whether making `release` "safely
+idempotent" requires a schema change or an execution-level reservation id - was analyzed before
+writing code and found NOT to require escalation: `release` is naturally idempotent (a floored,
+conditional decrement that no-ops once a counter reaches zero), and no double-release risk exists
+within a single Lambda invocation (a boolean `success` flag guards the one release call site,
+reached from exactly one place in the code). The one residual gap - a hard Lambda crash/timeout
+between reserve and either outcome leaks that one unit for the rest of the period - was accepted as
+a documented V1 limitation rather than solved with a persistent reservation/lease subsystem, per
+the user's own instruction not to add that complexity unless strictly necessary.
+
+### Files Changed
+- **common-platform**: `domain/usage/{UsagePeriod,UsagePeriodProvider}.java` (new);
+  `domain/usage/UsageCounterRepository.java` (`incrementAndGet` -> `reserve`/`release`);
+  `application/usage/UsageChecker.java` (`checkAndIncrement` -> `reserve`/`release`, no more
+  internal period calculation); `infrastructure/usage/CalendarMonthUsagePeriodProvider.java` (new,
+  explicitly NON-AUTHORITATIVE); `infrastructure/aws/DynamoDbUsageCounterRepository.java`
+  (`reserve` = conditional atomic `UpdateItem`; `release` = atomic floored decrement, never
+  throws); test doubles/tests updated and extended
+  (`InMemoryUsageCounterRepository`, new `FixedUsagePeriodProvider`, new
+  `InMemoryUsageCounterRepositoryTest`, rewritten `UsageCheckerTest` and
+  `DynamoDbUsageCounterRepositoryIT`).
+- **mailchimp-service**: `MailchimpExportLambdaHandler`/`MailchimpImportLambdaHandler` updated to
+  reserve-then-release-on-failure; `MailchimpLambdaContext`'s component scan gained
+  `com.cead.platform.infrastructure.usage`; both handler test files extended.
+- **gmail-service**: `ListEmailsLambdaHandler`/`GetEmailLambdaHandler`/`SearchEmailsLambdaHandler`
+  updated the same way; `GmailLambdaContext`'s component scan gained the same package; all three
+  handler test files extended (the non-metered handlers - accounts list/connect/disconnect/oauth
+  callback - were untouched, since they never called `UsageChecker` to begin with).
+- `EPCC_PLAN.md` (§10's two contradictions marked resolved with a strikethrough note; new §12);
+  `epcc-features.json` (new F004A feature entry, both contradiction `deferred` entries marked
+  RESOLVED, two new forward-looking `deferred` entries - the crash/timeout limitation and the
+  still-deferred authoritative Stripe period provider); `epcc-progress.md` (this entry).
+
+### UsageChecker API: Before -> After
+Before: `UsageCheckResult checkAndIncrement(UserId userId, String product)` - read current usage,
+throw if at limit, otherwise atomically increment and return the result, all before the caller had
+executed anything.
+After: `UsageCheckResult reserve(UserId userId, String product)` (same return shape; call before
+executing the guarded business/provider operation) + `void release(UserId userId, String product,
+String periodId)` (call in the failure path only, passing back the exact `periodId` `reserve`
+returned - a period rollover mid-call must not release the wrong period's counter).
+
+### Period Abstraction Introduced
+`UsagePeriod(periodId, start, end)` + `UsagePeriodProvider.currentPeriod(userId, product)`.
+`UsageChecker` treats `periodId` as a fully opaque string - the DynamoDB schema already did too
+(the existing `productPeriod` sort key is just `product + "#" + periodId`), so no schema change
+was needed. Wired implementation (`CalendarMonthUsagePeriodProvider`) is unapologetically still
+calendar-month-based - there is no subscription/billing-anchor data anywhere in this repo to
+compute a real cycle from - but it is now an isolated, clearly-labeled, swappable component instead
+of logic baked into `UsageChecker` itself.
+
+### Success-Only Increment Behavior
+Verified at the handler level, not just the `UsageChecker` level: for both Mailchimp handlers and
+all three metered Gmail handlers, a new test proves a successful call consumes exactly one unit,
+and a new test proves a downstream failure (missing/nonexistent Mailchimp campaign, a file-path
+validation rejection inside the import use case, an unconnected Gmail account, a malformed Gmail
+date filter, an unknown Gmail message id) leaves the counter at zero afterward. One nuance
+surfaced and was deliberately left as pre-existing F004 behavior, not changed: Gmail's
+`MultiAccountEmailSearch` catches a per-account provider failure (reauthorization-required,
+permission-denied, provider-unavailable) and returns it as a structured per-account error inside an
+otherwise-normal result, by design, so one broken connected account never blocks the caller's
+others - a call where the *only* selected account fails this way still returns HTTP 200 and
+consumes one usage unit. This is now an explicit, passing test
+(`aPerAccountProviderFailureIsCaughtInternally_soUsageIsStillConsumed`), not an untested assumption.
+
+### Concurrency Behavior
+The atomic gate is a single conditional DynamoDB `UpdateItem`
+(`attribute_not_exists(used) OR used < :limit`), not a caller-side read-then-decide sequence -
+DynamoDB serializes conditional writes to the same item, so the limit cannot be exceeded no matter
+how many concurrent reservation attempts race against it. Proven empirically against real DynamoDB
+Local, not just asserted: 50 concurrent attempts against a limit of 10 produce exactly 10 accepted
+and 40 rejected, every run (`DynamoDbUsageCounterRepositoryIT.
+reserveNeverExceedsTheLimitUnderConcurrentContention`, plus an in-memory companion test for
+`InMemoryUsageCounterRepository`'s CAS-loop equivalent). `release` uses the same atomic-conditional
+pattern (floored at zero) so it can never make a counter go negative even under concurrent release
+calls.
+
+### Mailchimp Regression
+`mailchimp-service`: 33 tests (was 28), all green - the 5 new tests (2 per handler for
+successful-increments-once/downstream-failure-releases, plus the pre-existing
+malformed-body-also-releases test) sit alongside every existing F003 test, all still passing
+unchanged, confirming the reserve/release swap did not alter any other observable behavior
+(entitlement gating, audit records, response envelopes, error mapping).
+
+### Gmail Regression
+`gmail-service`: 29 tests (was 21), all green - 8 new tests across List/Get/Search covering
+successful-increments-once, downstream-failure-releases, the per-account-failure-still-consumes
+clarification, and the multi-account-fan-out-still-one-reservation proof, alongside every existing
+F004 test (entitlement, OAuth connect/callback/disconnect, audit/privacy) unchanged.
+
+### Tests/Build Results
+common-platform 39 (was 31: `UsageCheckerTest` 9, new `InMemoryUsageCounterRepositoryTest` 3, plus
+`DynamoDbUsageCounterRepositoryIT` 8 verified manually via the session's established
+Testcontainers/Docker-29.x workaround then reverted to the portable Testcontainers-based source
+before committing); common-gmail 41 (unchanged); mailchimp-service 33; gmail-service 29;
+platform-cdk 9 (unchanged - no CDK/schema change was needed). Full reactor regression (`mvn test
+-fae`) clean except the pre-existing, unrelated `common-knowledge` JDK17-vs-21 failure, confirmed
+via the Reactor Summary.
+
+### Deviations From the Approved Design
+None beyond the two STOP-condition resolutions above, both explicitly put to the user rather than
+decided silently.
+
+### Remaining Billing-Period Dependency
+`CalendarMonthUsagePeriodProvider` remains the only wired `UsagePeriodProvider` - genuinely
+non-authoritative, since no Stripe/subscription billing-anchor data exists anywhere in this repo.
+This is not claimed as resolved; it is explicitly deferred until the billing/subscription phase,
+tracked in `epcc-features.json`'s `deferred` array.
+
+### Are the Two Documented Contradictions Fully Resolved?
+Yes, both - verified by passing tests, not just by inspection: (1) `UsageChecker` no longer
+computes a period itself, closing the calendar-month-hardwired contradiction (the *authoritative*
+billing-cycle data dependency remains, correctly, a separate open item); (2) usage is no longer
+incremented before success is known - a downstream failure now releases its reservation, verified
+at both the `UsageChecker` level and the Mailchimp/Gmail handler level.
+
+### F004A Status: ✅ COMPLETE
+Lusha was not started, per instruction.
+
+### Next Session
+Lusha's Lambda Vertical Slice may begin - `EPCC_PLAN.md` §11/§16 already require API discovery
+(credit balance, pre-flight cost quoting, per-contact/per-field cost, post-execution reporting)
+before any credit-spending logic is written, and the S3 object-reference handoff (replacing the
+local xlsx handoff) before the production chained flow is complete.
+
+---

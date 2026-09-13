@@ -28,6 +28,7 @@ final class GmailLambdaContext {
     @ComponentScan({
         "com.cead.platform.infrastructure.aws",
         "com.cead.platform.infrastructure.env",
+        "com.cead.platform.infrastructure.usage",
         "com.cead.platform.application.entitlement",
         "com.cead.platform.application.usage",
         "com.cead.platform.config"

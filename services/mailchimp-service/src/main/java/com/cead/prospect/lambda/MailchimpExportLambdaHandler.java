@@ -63,12 +63,16 @@ public class MailchimpExportLambdaHandler
         String userIdValue = null;
         String executionId = null;
         boolean success = false;
+        UsageCheckResult usage = null;
         try {
             userIdValue = AuthorizerContext.userId(event);
             UserId userId = new UserId(userIdValue);
 
             entitlementChecker.requireAccess(userId, PRODUCT);
-            UsageCheckResult usage = usageChecker.checkAndIncrement(userId, PRODUCT);
+            // F004A: reserve, not increment - this is the atomic, race-free quota gate. If
+            // anything below fails, the outer finally releases this reservation so only a
+            // successful business execution ends up consuming it.
+            usage = usageChecker.reserve(userId, PRODUCT);
 
             MailchimpExportLambdaRequest request =
                     LambdaJson.MAPPER.readValue(
@@ -97,6 +101,9 @@ public class MailchimpExportLambdaHandler
             }
             return MailchimpLambdaResponses.mapException(new MalformedRequestException(e), executionId);
         } finally {
+            if (usage != null && !success) {
+                usageChecker.release(new UserId(userIdValue), PRODUCT, usage.period());
+            }
             if (userIdValue != null && executionId != null) {
                 auditRepository.record(
                         new AuditRecord(userIdValue, executionId, PRODUCT, "export", success, clock.instant()));

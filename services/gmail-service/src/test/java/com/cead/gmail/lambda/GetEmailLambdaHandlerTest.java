@@ -21,6 +21,7 @@ import com.cead.platform.domain.integration.IntegrationMetadata;
 import com.cead.platform.domain.integration.IntegrationStatus;
 import com.cead.platform.domain.user.UserId;
 import com.cead.platform.support.FixedUsageLimitProvider;
+import com.cead.platform.support.FixedUsagePeriodProvider;
 import com.cead.platform.support.InMemoryAuditRepository;
 import com.cead.platform.support.InMemoryEntitlementRepository;
 import com.cead.platform.support.InMemoryIntegrationMetadataRepository;
@@ -39,7 +40,8 @@ class GetEmailLambdaHandlerTest {
     private final Clock clock = Clock.fixed(Instant.parse("2026-09-13T00:00:00Z"), ZoneOffset.UTC);
     private final InMemoryEntitlementRepository entitlements = new InMemoryEntitlementRepository();
     private final EntitlementChecker entitlementChecker = new EntitlementChecker(entitlements);
-    private final UsageChecker usageChecker = new UsageChecker(new InMemoryUsageCounterRepository(), new FixedUsageLimitProvider(100), clock);
+    private final InMemoryUsageCounterRepository usageCounters = new InMemoryUsageCounterRepository();
+    private final UsageChecker usageChecker = new UsageChecker(usageCounters, new FixedUsageLimitProvider(100), new FixedUsagePeriodProvider());
     private final InMemoryAuditRepository audit = new InMemoryAuditRepository();
     private final InMemoryIntegrationMetadataRepository integrations = new InMemoryIntegrationMetadataRepository();
     private final InMemorySecretStore secrets = new InMemorySecretStore();
@@ -75,6 +77,35 @@ class GetEmailLambdaHandlerTest {
         assertThat(audit.records()).hasSize(1);
         // The audit trail itself must never carry email body content.
         assertThat(audit.records().toString()).doesNotContain("SENSITIVE BODY TEXT");
+    }
+
+    @Test
+    void successfulGetIncrementsUsageExactlyOnce() {
+        UserId userId = UserId.generate();
+        entitlements.save(new Entitlement(userId, "GMAIL", EntitlementStatus.ACTIVE));
+        secrets.store("ref", GoogleOAuthTokensCodec.serialize(new GoogleOAuthTokens("token-a", "r", clock.instant().plus(Duration.ofHours(1)))));
+        integrations.save(new IntegrationMetadata(userId, GmailIntegrationId.forEmail("a@example.com"), "GMAIL", "a@example.com", "ref", IntegrationStatus.ACTIVE));
+        gmailClient.messagesById.put(
+                "m1", new EmailMessage("m1", "t1", "a@example.com", "sender", List.of(), "subj", Instant.EPOCH, false, "snip", "body", List.of(), List.of()));
+
+        handler.handleRequest(eventFor(userId.value(), "m1"), null);
+
+        assertThat(usageCounters.getUsed(userId, "GMAIL", "TEST-PERIOD-1")).isEqualTo(1);
+    }
+
+    @Test
+    void downstreamProviderFailureReleasesTheReservation_usageEndsAtZero() {
+        UserId userId = UserId.generate();
+        entitlements.save(new Entitlement(userId, "GMAIL", EntitlementStatus.ACTIVE));
+        secrets.store("ref", GoogleOAuthTokensCodec.serialize(new GoogleOAuthTokens("token-a", "r", clock.instant().plus(Duration.ofHours(1)))));
+        integrations.save(new IntegrationMetadata(userId, GmailIntegrationId.forEmail("a@example.com"), "GMAIL", "a@example.com", "ref", IntegrationStatus.ACTIVE));
+        // "never-registered" is deliberately absent from gmailClient.messagesById - StubGmailClient
+        // throws for an unknown messageId, unlike List/Search's per-account error isolation.
+
+        APIGatewayProxyResponseEvent response = handler.handleRequest(eventFor(userId.value(), "never-registered"), null);
+
+        assertThat(response.getStatusCode()).isEqualTo(500);
+        assertThat(usageCounters.getUsed(userId, "GMAIL", "TEST-PERIOD-1")).isZero();
     }
 
     @Test

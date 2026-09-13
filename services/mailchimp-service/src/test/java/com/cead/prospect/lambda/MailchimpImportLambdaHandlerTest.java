@@ -10,6 +10,7 @@ import com.cead.platform.domain.entitlement.Entitlement;
 import com.cead.platform.domain.entitlement.EntitlementStatus;
 import com.cead.platform.domain.user.UserId;
 import com.cead.platform.support.FixedUsageLimitProvider;
+import com.cead.platform.support.FixedUsagePeriodProvider;
 import com.cead.platform.support.InMemoryAuditRepository;
 import com.cead.platform.support.InMemoryEntitlementRepository;
 import com.cead.platform.support.InMemoryUsageCounterRepository;
@@ -48,8 +49,9 @@ class MailchimpImportLambdaHandlerTest {
     private final Clock clock = Clock.fixed(Instant.parse("2026-09-15T00:00:00Z"), ZoneOffset.UTC);
     private final InMemoryEntitlementRepository entitlements = new InMemoryEntitlementRepository();
     private final EntitlementChecker entitlementChecker = new EntitlementChecker(entitlements);
+    private final InMemoryUsageCounterRepository usageCounters = new InMemoryUsageCounterRepository();
     private final UsageChecker usageChecker =
-            new UsageChecker(new InMemoryUsageCounterRepository(), new FixedUsageLimitProvider(100), clock);
+            new UsageChecker(usageCounters, new FixedUsageLimitProvider(100), new FixedUsagePeriodProvider());
     private final InMemoryAuditRepository audit = new InMemoryAuditRepository();
 
     private ImportContactsFromFileUseCase useCaseFor(StubMailchimpClient mailchimp, List<Prospect> prospectsInFile) {
@@ -162,5 +164,44 @@ class MailchimpImportLambdaHandlerTest {
         assertThat(record.userId()).isEqualTo(userId.value());
         assertThat(record.action()).isEqualTo("import");
         assertThat(record.success()).isTrue();
+    }
+
+    @Test
+    void successfulImportIncrementsUsageExactlyOnce() throws IOException {
+        UserId userId = UserId.generate();
+        entitlements.save(new Entitlement(userId, "MAILCHIMP", EntitlementStatus.ACTIVE));
+        String filePath = fakeLushaFile();
+        var handler =
+                new MailchimpImportLambdaHandler(
+                        useCaseFor(new StubMailchimpClient(), List.of(prospect("a@example.com"))),
+                        entitlementChecker,
+                        usageChecker,
+                        audit,
+                        clock);
+
+        String body =
+                "{\"filePath\":\""
+                        + filePath.replace("\\", "\\\\")
+                        + "\",\"audienceName\":\"CISO Prospects\",\"campaignName\":\"Sept outreach\"}";
+        handler.handleRequest(eventFor(userId.value(), body), null);
+
+        assertThat(usageCounters.getUsed(userId, "MAILCHIMP", "TEST-PERIOD-1")).isEqualTo(1);
+    }
+
+    @Test
+    void downstreamFailureReleasesTheReservation_usageEndsAtZero() {
+        UserId userId = UserId.generate();
+        entitlements.save(new Entitlement(userId, "MAILCHIMP", EntitlementStatus.ACTIVE));
+        var handler =
+                new MailchimpImportLambdaHandler(
+                        useCaseFor(new StubMailchimpClient(), List.of()), entitlementChecker, usageChecker, audit, clock);
+
+        APIGatewayProxyResponseEvent response =
+                handler.handleRequest(
+                        eventFor(userId.value(), "{\"filePath\":\"/nonexistent\",\"audienceName\":\"X\",\"campaignName\":\"Y\"}"),
+                        null);
+
+        assertThat(response.getStatusCode()).isNotEqualTo(200);
+        assertThat(usageCounters.getUsed(userId, "MAILCHIMP", "TEST-PERIOD-1")).isZero();
     }
 }

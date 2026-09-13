@@ -56,11 +56,13 @@ public class GetEmailLambdaHandler implements RequestHandler<APIGatewayProxyRequ
         String userIdValue = null;
         String executionId = "exec_" + UUID.randomUUID();
         boolean success = false;
+        UsageCheckResult usage = null;
         try {
             userIdValue = GmailAuthorizerContext.userId(event);
             UserId userId = new UserId(userIdValue);
             entitlementChecker.requireAccess(userId, PRODUCT);
-            UsageCheckResult usage = usageChecker.checkAndIncrement(userId, PRODUCT);
+            // F004A: reserve, not increment - see ListEmailsLambdaHandler's note.
+            usage = usageChecker.reserve(userId, PRODUCT);
 
             String messageId = GmailLambdaRequests.pathParam(event, "messageId");
             if (messageId == null || messageId.isBlank()) {
@@ -75,6 +77,9 @@ public class GetEmailLambdaHandler implements RequestHandler<APIGatewayProxyRequ
         } catch (RuntimeException e) {
             return GmailLambdaResponses.mapException(e, executionId);
         } finally {
+            if (usage != null && !success) {
+                usageChecker.release(new UserId(userIdValue), PRODUCT, usage.period());
+            }
             if (userIdValue != null) {
                 auditRepository.record(new AuditRecord(userIdValue, executionId, PRODUCT, "get_email", success, clock.instant()));
             }

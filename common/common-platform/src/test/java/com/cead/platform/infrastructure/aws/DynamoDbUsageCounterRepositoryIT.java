@@ -1,12 +1,19 @@
 package com.cead.platform.infrastructure.aws;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.cead.platform.config.PlatformCatalogAwsProperties;
+import com.cead.platform.domain.usage.UsageLimitExceededException;
 import com.cead.platform.domain.user.UserId;
 import java.net.URI;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.GenericContainer;
@@ -77,34 +84,63 @@ class DynamoDbUsageCounterRepositoryIT {
     }
 
     @Test
-    void incrementAndGetReturnsTheRunningTotal() {
+    void reserveReturnsTheRunningTotal() {
         UserId userId = UserId.generate();
 
-        assertThat(repository.incrementAndGet(userId, "MAILCHIMP", "2026-09")).isEqualTo(1);
-        assertThat(repository.incrementAndGet(userId, "MAILCHIMP", "2026-09")).isEqualTo(2);
+        assertThat(repository.reserve(userId, "MAILCHIMP", "2026-09", 100)).isEqualTo(1);
+        assertThat(repository.reserve(userId, "MAILCHIMP", "2026-09", 100)).isEqualTo(2);
         assertThat(repository.getUsed(userId, "MAILCHIMP", "2026-09")).isEqualTo(2);
+    }
+
+    @Test
+    void reserveBlocksAtTheLimitAndWritesNothing() {
+        UserId userId = UserId.generate();
+        repository.reserve(userId, "MAILCHIMP", "2026-09-limit", 1);
+
+        assertThatThrownBy(() -> repository.reserve(userId, "MAILCHIMP", "2026-09-limit", 1))
+                .isInstanceOf(UsageLimitExceededException.class);
+        assertThat(repository.getUsed(userId, "MAILCHIMP", "2026-09-limit")).isEqualTo(1);
+    }
+
+    @Test
+    void releaseGivesBackAReservedUnit() {
+        UserId userId = UserId.generate();
+        repository.reserve(userId, "MAILCHIMP", "2026-09-release", 5);
+
+        repository.release(userId, "MAILCHIMP", "2026-09-release");
+
+        assertThat(repository.getUsed(userId, "MAILCHIMP", "2026-09-release")).isZero();
+    }
+
+    @Test
+    void releaseIsANoOpAtZero_neverThrows() {
+        UserId userId = UserId.generate();
+
+        repository.release(userId, "MAILCHIMP", "2026-09-never-reserved");
+
+        assertThat(repository.getUsed(userId, "MAILCHIMP", "2026-09-never-reserved")).isZero();
     }
 
     @Test
     void countersAreIndependentPerProductAndPeriod() {
         UserId userId = UserId.generate();
 
-        repository.incrementAndGet(userId, "MAILCHIMP", "2026-09");
-        repository.incrementAndGet(userId, "LUSHA", "2026-09");
-        repository.incrementAndGet(userId, "MAILCHIMP", "2026-10");
+        repository.reserve(userId, "MAILCHIMP", "2026-09-iso", 100);
+        repository.reserve(userId, "LUSHA", "2026-09-iso", 100);
+        repository.reserve(userId, "MAILCHIMP", "2026-10-iso", 100);
 
-        assertThat(repository.getUsed(userId, "MAILCHIMP", "2026-09")).isEqualTo(1);
-        assertThat(repository.getUsed(userId, "LUSHA", "2026-09")).isEqualTo(1);
-        assertThat(repository.getUsed(userId, "MAILCHIMP", "2026-10")).isEqualTo(1);
+        assertThat(repository.getUsed(userId, "MAILCHIMP", "2026-09-iso")).isEqualTo(1);
+        assertThat(repository.getUsed(userId, "LUSHA", "2026-09-iso")).isEqualTo(1);
+        assertThat(repository.getUsed(userId, "MAILCHIMP", "2026-10-iso")).isEqualTo(1);
     }
 
     @Test
-    void incrementIsAtomicUnderConcurrentCalls() throws InterruptedException {
+    void reserveIsAtomicUnderConcurrentCallsWithNoLimit() throws InterruptedException {
         UserId userId = UserId.generate();
         int threads = 20;
         List<Thread> workers =
                 java.util.stream.IntStream.range(0, threads)
-                        .mapToObj(i -> new Thread(() -> repository.incrementAndGet(userId, "MAILCHIMP", "2026-11")))
+                        .mapToObj(i -> new Thread(() -> repository.reserve(userId, "MAILCHIMP", "2026-11", 1000)))
                         .toList();
         workers.forEach(Thread::start);
         for (Thread t : workers) {
@@ -112,5 +148,46 @@ class DynamoDbUsageCounterRepositoryIT {
         }
 
         assertThat(repository.getUsed(userId, "MAILCHIMP", "2026-11")).isEqualTo(threads);
+    }
+
+    /**
+     * The concrete concurrency guarantee F004A exists for: many concurrent reservations racing
+     * against a tight limit must never collectively push {@code used} past that limit - DynamoDB's
+     * conditional write is the actual atomic gate, not a caller-side read-then-decide step.
+     */
+    @Test
+    void reserveNeverExceedsTheLimitUnderConcurrentContention() throws Exception {
+        UserId userId = UserId.generate();
+        long limit = 10;
+        int attempts = 50;
+        ExecutorService pool = Executors.newFixedThreadPool(20);
+        try {
+            AtomicInteger accepted = new AtomicInteger();
+            AtomicInteger rejected = new AtomicInteger();
+            List<Callable<Void>> tasks =
+                    java.util.stream.IntStream.range(0, attempts)
+                            .<Callable<Void>>mapToObj(
+                                    i ->
+                                            () -> {
+                                                try {
+                                                    repository.reserve(userId, "MAILCHIMP", "2026-12-contention", limit);
+                                                    accepted.incrementAndGet();
+                                                } catch (UsageLimitExceededException e) {
+                                                    rejected.incrementAndGet();
+                                                }
+                                                return null;
+                                            })
+                            .toList();
+            List<Future<Void>> futures = pool.invokeAll(tasks);
+            for (Future<Void> f : futures) {
+                f.get();
+            }
+
+            assertThat(accepted.get()).isEqualTo(limit);
+            assertThat(rejected.get()).isEqualTo(attempts - limit);
+            assertThat(repository.getUsed(userId, "MAILCHIMP", "2026-12-contention")).isEqualTo(limit);
+        } finally {
+            pool.shutdown();
+        }
     }
 }
