@@ -374,3 +374,119 @@ it in this session. Its first two tasks are now: (1) create the CDK TokenAuthori
 F002's JwtLambdaAuthorizerHandler with cache TTL=0, (2) attach it to the first Mailchimp Method.
 
 ---
+
+## Session 8: F003 (Mailchimp Lambda Vertical Slice) - 2026-09-12
+
+### Summary
+Implemented the reference AWS execution pattern every later product (Lusha, Gmail) must follow:
+MCP -> API Gateway -> Lambda Authorizer -> userId -> Mailchimp Lambda -> entitlement check -> usage
+check -> integration lookup -> secret lookup -> Mailchimp API -> structured response -> audit. The
+CDK `TokenAuthorizer` deferred by F002 was created here and attached to exactly the two Mailchimp
+Methods - its first real attachment. `ExportMailchimpCampaignsUseCase`/`ImportContactsFromFileUseCase`
+are reused completely unchanged.
+
+### Files Changed
+- `common/common-platform`: `domain`/`application`/`infrastructure` for `entitlement` (fail-closed
+  `EntitlementChecker`), `usage` (`UsageChecker` - period-keyed atomic counter, 10%-remaining
+  warning), and `audit` (write-only `AuditRepository`, added mid-session - see Deviations);
+  `response/` (`SaasSuccessResponse`/`SaasErrorResponse`/`SaasError`/`UsageInfo` - the generic
+  envelope every product Lambda reuses); `config/PlatformCatalogAwsProperties` (kept separate from
+  F001/F002's frozen `PlatformAwsProperties`, now covers 3 table names).
+- `services/mailchimp-service`: new `saas/` package (`CurrentMailchimpUser` ThreadLocal,
+  `SaasMailchimpSecretProvider` `@Profile("saas") @Primary`, `EnvUsageLimitProvider` - fails fast,
+  never invents a quota number); new `lambda/` package (`MailchimpLambdaContext` bootstrapping a
+  non-web Spring context, `MailchimpExportLambdaHandler`/`MailchimpImportLambdaHandler`, DTOs,
+  `MailchimpLambdaResponses`, `AuthorizerContext`); `pom.xml` (AWS Lambda Java deps, shade-plugin
+  `-aws` classifier).
+- `common/common-mailchimp/pom.xml`: test-jar execution exposing `StubMailchimpClient`/
+  `FakeSecretProvider` to mailchimp-service's handler tests.
+- `infra/platform-cdk/.../PlatformStack.java`: creates the `TokenAuthorizer` (backed by F002's
+  `authorizerFn`, cache TTL=0) and attaches it to `/mailchimp/export` and `/mailchimp/import`; adds
+  Entitlements, Usage, and Audit DynamoDB tables (6 total); 2 new Mailchimp Lambda functions (7
+  total); scoped IAM grants including a pattern-scoped `secretsmanager:GetSecretValue` policy.
+- `mcp/mailchimp-mcp/index.js`: `ALOAPP_MODE=local|saas` split - SaaS mode adds a Bearer auth
+  header, routes to `/mailchimp/export`/`/mailchimp/import`, and never registers `ensure_api_running`.
+
+### Architecture Implemented
+- **Entitlement**: `EntitlementChecker.requireAccess` throws `EntitlementDeniedException` unless a
+  DynamoDB-backed `Entitlement` record exists with `status == ACTIVE` (fail-closed: missing record
+  = denied, same as inactive).
+- **Usage**: `UsageChecker.checkAndIncrement` keys on `(userId, product, yyyy-MM)`, rejects before
+  incrementing once `usedSoFar >= limit` (rejected calls don't count), flags a `USAGE_LIMIT_LOW`
+  warning at <=10% of limit remaining. Atomicity verified with a 20-thread concurrent-increment IT.
+- **Secret/credential resolution**: `SaasMailchimpSecretProvider` looks up the current thread's
+  userId's `IntegrationMetadataRepository` record, filters `ACTIVE`, then resolves via
+  `SecretStore` (Secrets Manager) - per-user, per-invocation, no caching, because
+  `MailchimpCredentialsResolver`/`MailchimpHttpClient` already re-resolve credentials on every call
+  with zero changes needed to either file.
+- **Audit**: `AuditRepository.record(AuditRecord)` writes one immutable row per Lambda call
+  (`userId`/`executionId`/`product`/`action`/`success`/`occurredAt`) to a dedicated DynamoDB table,
+  for both success and failure outcomes (entitlement-denied and usage-exceeded failures are
+  audited too, since userId is known before either check runs).
+- **Response envelope**: every response carries `success`/`data or error`/`usage`/`warnings`/
+  `executionId`; `MailchimpLambdaResponses.mapException` translates `EntitlementDeniedException`
+  (403), `UsageLimitExceededException` (429), `SecretNotFoundException` (409),
+  `MalformedRequestException` (400), and existing `ProspectAutomationException` subtypes to their
+  proper HTTP status, never a raw stack trace.
+
+### Tests and Build Results
+- `common-platform`: 30 unit tests (incl. `EntitlementCheckerTest` x4, `UsageCheckerTest` x4) +
+  10 DynamoDB Local IT tests (`DynamoDbEntitlementRepositoryIT` x4, `DynamoDbUsageCounterRepositoryIT`
+  x4, `DynamoDbAuditRepositoryIT` x2, the latter added mid-session) - IT tests verified manually
+  against a real `amazon/dynamodb-local` container (raw `docker run`, temporarily hardcoded
+  `localhost:8000`, same Testcontainers/Docker-29.x workaround as F002 - see Session 7), then
+  reverted to the portable `@Testcontainers`-based source before committing.
+- `mailchimp-service`: 29 tests, all green, incl. `MailchimpLambdaContextTest` (the one test that
+  boots the real `MailchimpLambdaContext.get()` path and resolves every bean the handlers need,
+  including `AuditRepository`) and 2 new audit-specific assertions
+  (`successfulCallWritesAnAuditRecord`, `deniedCallIsAlsoAuditedAsAFailure` per handler).
+- `infra/platform-cdk`: 8 tests, all green - `createsExactlySixDynamoDbTablesOnDemandBilling`,
+  `authorizerExistsWithCachingDisabled` (1 Authorizer, TOKEN, TTL=0),
+  `bothMailchimpMethodsReferenceTheAuthorizerAndRequireCustomAuth` (2 Methods, `CUSTOM` auth type,
+  real `AuthorizerId`), and the existing no-bare-wildcard IAM check (now covering the audit-table
+  write grant too).
+- Full reactor regression (`mvn test -fae`): every module `SUCCESS` except the pre-existing,
+  unrelated `common-knowledge` JDK17-vs-21 compilation failure (confirmed via
+  `grep -A 20 "Reactor Summary"` - the same sole failure as every prior run this session).
+
+### Deviations From the Approved Plan
+1. **Audit write was missed on first pass.** The response envelope (`success`/`data`/`usage`/
+   `warnings`/`executionId`) was built, but subtask 11's "minimal DynamoDB audit write per call"
+   was not - caught during this session's own completion review (by re-reading the F003 spec
+   against `grep -ril audit` over the new code, which came back empty) before reporting F003 done.
+   Fixed by adding `AuditRecord`/`AuditRepository`/`DynamoDbAuditRepository`/`AuditItem`, a sixth
+   DynamoDB table (`aloapp-audit`, write-only IAM grant), and wiring both Lambda handlers to record
+   every call (success and failure) in a `finally` block. Verified via a real DynamoDB Local IT and
+   2 new handler-level unit tests before this session was reported complete.
+2. **No actual SAM CLI local harness.** Subtask 13 ("Local test harness (SAM local / stubbed
+   authorizer context)") was satisfied via direct `APIGatewayProxyRequestEvent`/`Context`
+   construction in JUnit tests, the same approach F002 used to prove Authorizer accept/deny
+   behavior - SAM CLI is not installed in this sandbox and was never strictly required to
+   exercise the handler contract.
+3. **Authorizer-attachment proof is structural, not a live call.** Subtask 14 asked for "an
+   invalid access token cannot reach the Mailchimp Lambda" as an infra-level proof. What exists is
+   a CDK `Template` assertion proving the `TokenAuthorizer` (TTL=0) is attached to exactly the 2
+   Mailchimp Methods with `AuthorizationType: CUSTOM` - a synthesis-time structural guarantee, not
+   a live API Gateway invocation. An actual live-call proof requires a real AWS deployment, which
+   contradicts the acceptance criterion "round-trips locally without a live AWS account."
+4. **mailchimp-mcp's automation tools and `check_configuration` remain LOCAL-only.** No SaaS
+   Lambda backend exists for them (only export/import got Lambda handlers, per F003's explicit
+   scope) - documented as an honest, intentional gap rather than silently stubbed or routed
+   somewhere incorrect.
+5. **`MAILCHIMP_MONTHLY_REQUEST_LIMIT` is deliberately never set.** The real monthly-quota number
+   is an unresolved product/commercial decision. `EnvUsageLimitProvider` fails fast
+   (`IllegalStateException`) rather than inventing a default, per this session's explicit
+   instruction not to hardcode a business number.
+
+### New Blockers Discovered
+None blocking. The Testcontainers/Docker-29.x incompatibility (same as F002) was worked around
+again for the new `DynamoDbAuditRepositoryIT`, using the identical manual-verification procedure.
+
+### F003 Status: ✅ COMPLETE
+Every completion criterion and acceptance criterion is satisfied, including the audit record this
+session initially missed and then closed before reporting completion.
+
+### Next Session
+F004 (Gmail SaaS Rebuild) is next - explicitly not started in this session, per instruction.
+
+---

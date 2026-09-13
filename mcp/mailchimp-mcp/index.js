@@ -1,14 +1,27 @@
 #!/usr/bin/env node
-// Local MCP adapter for mailchimp-service.
+// MCP adapter for mailchimp-service. Two explicit, mutually exclusive modes (F003 §10):
 //
-// This process does NOT reimplement anything: it is a thin translator between MCP tool calls
-// (from Claude Desktop) and the mailchimp-service Spring Boot REST API (http://localhost:8080),
-// which must be running separately. See ensure_api_running below for a convenience starter.
+//   ALOAPP_MODE=local (default) - unchanged from before F003. A thin translator between MCP tool
+//     calls and mailchimp-service's local Spring Boot REST API (http://localhost:8080), which
+//     ensure_api_running can start itself as a detached background process if it isn't already up.
+//
+//   ALOAPP_MODE=saas - production. Calls the configured remote HTTPS aloApp API
+//     (ALOAPP_API_BASE_URL) with an Authorization: Bearer token (ALOAPP_ACCESS_TOKEN) on every
+//     call. ensure_api_running is not merely disabled here - its registration, and the JAR-spawning
+//     code path, are both inside the `if (MODE === "local")` block below and never execute in saas
+//     mode at all. Only export_all_campaigns/export_single_campaign/import_contacts_from_file are
+//     backed by a real SaaS endpoint as of F003 (the two Lambda handlers this feature built) - the
+//     automation-workflow tools and check_configuration still point at the local-shaped path in
+//     both modes, since no Lambda equivalent exists yet; calling them in saas mode will fail
+//     against the real API Gateway rather than silently pretending to work.
 //
 // This adapter never talks to Lusha or the lusha-mcp process. The old single-call
 // "search Lusha and add to Mailchimp" flow is now two MCP calls across two servers:
 // lusha-mcp's lusha_search_prospects writes a file, and this server's import_contacts_from_file
-// reads it. See that tool's description for how an LLM should chain them.
+// reads it. See that tool's description for how an LLM should chain them. (The production/saas
+// path for this specific handoff still needs the S3 redesign, deferred to the Lusha phase - see
+// F003 §11; import_contacts_from_file's saas-mode filePath only resolves against a Lambda's own
+// ephemeral /tmp today.)
 //
 // Long-running exports (all-campaigns) run as background jobs tracked in an in-memory Map,
 // because a single synchronous MCP tool call covering a multi-minute HTTP request risks
@@ -26,7 +39,20 @@ import { randomUUID } from "node:crypto";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
 
-const API_BASE_URL = process.env.MAILCHIMP_API_BASE_URL ?? "http://localhost:8080";
+const MODE = (process.env.ALOAPP_MODE ?? "local").toLowerCase();
+if (MODE !== "local" && MODE !== "saas") {
+  console.error(`Unknown ALOAPP_MODE '${MODE}' - must be "local" or "saas".`);
+  process.exit(1);
+}
+
+const SAAS_API_BASE_URL = process.env.ALOAPP_API_BASE_URL;
+const SAAS_ACCESS_TOKEN = process.env.ALOAPP_ACCESS_TOKEN;
+if (MODE === "saas" && !SAAS_API_BASE_URL) {
+  console.error("ALOAPP_MODE=saas requires ALOAPP_API_BASE_URL to be set (the remote HTTPS aloApp API).");
+  process.exit(1);
+}
+
+const API_BASE_URL = MODE === "saas" ? SAAS_API_BASE_URL : (process.env.MAILCHIMP_API_BASE_URL ?? "http://localhost:8080");
 const JAR_PATH =
     process.env.MAILCHIMP_API_JAR ??
     join(REPO_ROOT, "services", "mailchimp-service", "target", "mailchimp-service-1.0.0.jar");
@@ -34,16 +60,21 @@ const JAVA_BIN =
     process.env.PROSPECT_JAVA_BIN ?? join(process.env.HOME ?? "", ".sdkman/candidates/java/current/bin/java");
 
 // ---------------------------------------------------------------------------
-// HTTP helper
+// HTTP helper - adds the SaaS Authorization header only in saas mode; local mode is byte-for-byte
+// unchanged from before F003.
 // ---------------------------------------------------------------------------
 
 async function apiCall(method, path, body, timeoutMs = 30_000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
+    const headers = body !== undefined ? { "Content-Type": "application/json" } : {};
+    if (MODE === "saas") {
+      headers["Authorization"] = `Bearer ${SAAS_ACCESS_TOKEN ?? ""}`;
+    }
     const res = await fetch(`${API_BASE_URL}${path}`, {
       method,
-      headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+      headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: controller.signal,
     });
@@ -114,41 +145,46 @@ function startJob(kind, work) {
 
 const server = new McpServer({ name: "mailchimp-service", version: "1.0.0" });
 
-server.tool(
-  "ensure_api_running",
-  "Checks whether the local mailchimp-service API (localhost:8080 by default) is up, and " +
-    "starts it (as a detached background process running the packaged jar) if it is not. Call " +
-    "this FIRST, before any other tool in this server, since every other tool depends on the API " +
-    "being reachable. Free — no external provider is contacted.",
-  {},
-  async () => {
-    if (await isApiHealthy()) {
-      return toolText({ status: "already_running", apiBaseUrl: API_BASE_URL });
-    }
-
-    const logDir = join(__dirname, "logs");
-    mkdirSync(logDir, { recursive: true });
-    const logFd = openSync(join(logDir, "api.log"), "a");
-
-    const child = spawn(JAVA_BIN, ["-jar", JAR_PATH], {
-      detached: true,
-      stdio: ["ignore", logFd, logFd],
-    });
-    child.unref();
-
-    const deadline = Date.now() + 60_000;
-    while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 1_500));
+// Local-only: this tool's registration, and the JAR-spawning code it contains, never execute in
+// saas mode - not merely gated by a runtime check inside a shared code path (F003 §10).
+if (MODE === "local") {
+  server.tool(
+    "ensure_api_running",
+    "LOCAL DEVELOPMENT ONLY. Checks whether the local mailchimp-service API (localhost:8080 by " +
+      "default) is up, and starts it (as a detached background process running the packaged jar) " +
+      "if it is not. Call this FIRST, before any other tool in this server, since every other " +
+      "tool depends on the API being reachable. Free — no external provider is contacted. Not " +
+      "available at all when ALOAPP_MODE=saas.",
+    {},
+    async () => {
       if (await isApiHealthy()) {
-        return toolText({ status: "started", apiBaseUrl: API_BASE_URL, pid: child.pid });
+        return toolText({ status: "already_running", apiBaseUrl: API_BASE_URL });
       }
-    }
-    return toolError({
-      status: "timeout",
-      message: "The API process was launched but did not become healthy within 60s. Check " + join(logDir, "api.log"),
-    });
-  },
-);
+
+      const logDir = join(__dirname, "logs");
+      mkdirSync(logDir, { recursive: true });
+      const logFd = openSync(join(logDir, "api.log"), "a");
+
+      const child = spawn(JAVA_BIN, ["-jar", JAR_PATH], {
+        detached: true,
+        stdio: ["ignore", logFd, logFd],
+      });
+      child.unref();
+
+      const deadline = Date.now() + 60_000;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 1_500));
+        if (await isApiHealthy()) {
+          return toolText({ status: "started", apiBaseUrl: API_BASE_URL, pid: child.pid });
+        }
+      }
+      return toolError({
+        status: "timeout",
+        message: "The API process was launched but did not become healthy within 60s. Check " + join(logDir, "api.log"),
+      });
+    },
+  );
+}
 
 server.tool(
   "check_configuration",
@@ -174,9 +210,8 @@ server.tool(
     maxCampaigns: z.number().int().positive().optional(),
   },
   async (args) => {
-    const jobId = startJob("export_all_campaigns", () =>
-      apiCall("POST", "/api/v1/mailchimp/exports/campaigns", args, 30 * 60_000),
-    );
+    const path = MODE === "saas" ? "/mailchimp/export" : "/api/v1/mailchimp/exports/campaigns";
+    const jobId = startJob("export_all_campaigns", () => apiCall("POST", path, args, 30 * 60_000));
     return toolText({ jobId, status: "started", note: "Poll check_job_status with this jobId." });
   },
 );
@@ -203,8 +238,12 @@ server.tool(
     deduplicateBy: z.enum(["EMAIL", "COMPANY", "DOMAIN", "PHONE", "NONE"]).optional(),
     includeRecipientActivity: z.boolean().optional(),
   },
-  async ({ campaignId, ...rest }) =>
-    toolText(await apiCall("POST", `/api/v1/mailchimp/exports/campaigns/${encodeURIComponent(campaignId)}`, rest, 60_000)),
+  async ({ campaignId, ...rest }) => {
+    const path =
+      MODE === "saas" ? "/mailchimp/export" : `/api/v1/mailchimp/exports/campaigns/${encodeURIComponent(campaignId)}`;
+    const body = MODE === "saas" ? { campaignId, ...rest } : rest;
+    return toolText(await apiCall("POST", path, body, 60_000));
+  },
 );
 
 server.tool(
@@ -338,8 +377,10 @@ server.tool(
       .optional()
       .describe("Mailchimp tags applied to every imported contact, e.g. [\"lusha-import\"]."),
   },
-  async (args) =>
-    toolText(await apiCall("POST", "/api/v1/mailchimp/imports/from-file", args, 120_000)),
+  async (args) => {
+    const path = MODE === "saas" ? "/mailchimp/import" : "/api/v1/mailchimp/imports/from-file";
+    return toolText(await apiCall("POST", path, args, 120_000));
+  },
 );
 
 const transport = new StdioServerTransport();

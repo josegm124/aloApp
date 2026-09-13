@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import software.amazon.awscdk.App;
+import software.amazon.awscdk.assertions.Match;
 import software.amazon.awscdk.assertions.Template;
 
 class PlatformStackTest {
@@ -22,30 +23,22 @@ class PlatformStackTest {
     }
 
     @Test
-    void createsExactlyThreeDynamoDbTablesOnDemandBilling() {
+    void createsExactlySixDynamoDbTablesOnDemandBilling() {
         Template template = synthesize();
-        template.resourceCountIs("AWS::DynamoDB::Table", 3);
-        template.hasResourceProperties(
-                "AWS::DynamoDB::Table", Map.of("BillingMode", "PAY_PER_REQUEST"));
-    }
-
-    /**
-     * Phase-boundary decision (documented in {@link PlatformStack}'s javadoc, not an F002 gap):
-     * the Authorizer Lambda function is created and IAM-permissioned here, but the CDK
-     * {@code TokenAuthorizer}/{@code AWS::ApiGateway::Authorizer} construct is NOT created yet -
-     * CDK hard-fails synthesis if it's attached to zero Methods, and F002 has no protected route.
-     * F003 creates and attaches it to the first Mailchimp Method.
-     */
-    @Test
-    void authorizerFunctionExistsButIsNotYetAttachedToApiGateway() {
-        Template template = synthesize();
-        template.resourceCountIs("AWS::ApiGateway::Authorizer", 0);
-        template.hasResourceProperties(
-                "AWS::Lambda::Function", Map.of("Handler", "com.cead.platform.lambda.JwtLambdaAuthorizerHandler::handleRequest"));
+        // Users, RefreshTokens, Integrations (F002) + Entitlements, Usage, Audit (F003).
+        template.resourceCountIs("AWS::DynamoDB::Table", 6);
+        template.hasResourceProperties("AWS::DynamoDB::Table", Map.of("BillingMode", "PAY_PER_REQUEST"));
     }
 
     @Test
-    void allFourPublicAuthRoutesHaveNoAuthorization() {
+    void createsSevenLambdaFunctions() {
+        Template template = synthesize();
+        // register, login, refresh, logout, authorizer (F002) + mailchimp export, import (F003).
+        template.resourceCountIs("AWS::Lambda::Function", 7);
+    }
+
+    @Test
+    void allFourAuthRoutesRemainPublic() {
         Template template = synthesize();
         var noneMethods =
                 template.findResources(
@@ -53,11 +46,29 @@ class PlatformStackTest {
         assertThat(noneMethods).hasSize(4);
     }
 
+    /**
+     * F003 completes the phase boundary F002 deferred (see {@link PlatformStack}'s javadoc): the
+     * TokenAuthorizer now exists, backed by the same F002 JwtLambdaAuthorizerHandler, with caching
+     * disabled.
+     */
     @Test
-    void createsFiveLambdaFunctions() {
+    void authorizerExistsWithCachingDisabled() {
         Template template = synthesize();
-        // register, login, refresh, logout, and the (not-yet-attached) authorizer.
-        template.resourceCountIs("AWS::Lambda::Function", 5);
+        template.resourceCountIs("AWS::ApiGateway::Authorizer", 1);
+        template.hasResourceProperties(
+                "AWS::ApiGateway::Authorizer", Map.of("Type", "TOKEN", "AuthorizerResultTtlInSeconds", 0));
+    }
+
+    @Test
+    void bothMailchimpMethodsReferenceTheAuthorizerAndRequireCustomAuth() {
+        Template template = synthesize();
+        var customAuthMethods =
+                template.findResources(
+                        "AWS::ApiGateway::Method",
+                        Map.of(
+                                "Properties",
+                                Map.of("AuthorizationType", "CUSTOM", "AuthorizerId", Match.anyValue())));
+        assertThat(customAuthMethods).hasSize(2);
     }
 
     @Test
@@ -69,11 +80,13 @@ class PlatformStackTest {
     /**
      * Least-privilege check: {@code grantReadWriteData}/{@code grantRead} always emit
      * resource-scoped ARNs, never a bare {@code "*"} - this asserts that guarantee holds for the
-     * actual synthesized template rather than trusting it by construction alone.
+     * actual synthesized template rather than trusting it by construction alone. The Mailchimp
+     * Lambdas' pattern-scoped secret ARN ({@code .../secret:aloapp/users/*}) is a real ARN prefix,
+     * not the bare wildcard this check forbids.
      */
     @Test
     @SuppressWarnings("unchecked")
-    void noIamPolicyStatementUsesAWildcardResource() {
+    void noIamPolicyStatementUsesABareWildcardResource() {
         Template template = synthesize();
         Map<String, Map<String, Object>> policies = template.findResources("AWS::IAM::Policy", Map.of());
 

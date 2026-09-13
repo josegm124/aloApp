@@ -257,7 +257,14 @@ see F003 task 1 below, now the explicit first infrastructure task of that featur
 - The whole slice (minus the not-yet-attached Authorizer, see above) deploys via CDK with no manual
   console steps.
 
-## 6. F003 — Mailchimp Lambda Vertical Slice (renumbered from v1's F002, expanded)
+## 6. F003 — Mailchimp Lambda Vertical Slice (renumbered from v1's F002, expanded) — ✅ IMPLEMENTED
+
+See `epcc-progress.md` Session 8 for the full implementation report (files, test results,
+deviations). One deviation worth flagging here: subtask 11's "minimal DynamoDB audit write per
+call" was initially missed during implementation (the response envelope was built, but no audit
+table/write) and caught before this feature was reported complete — a sixth DynamoDB table
+(`aloapp-audit`, partition `userId`/sort `executionId`, write-only grant) plus an `AuditRepository`
+port were added to close that gap. See epcc-progress.md Session 8 for the full account.
 
 **Target final request path** (this is the reference pattern F004, and later Lusha, must follow):
 
