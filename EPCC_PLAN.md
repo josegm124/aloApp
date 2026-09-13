@@ -257,14 +257,33 @@ see F003 task 1 below, now the explicit first infrastructure task of that featur
 - The whole slice (minus the not-yet-attached Authorizer, see above) deploys via CDK with no manual
   console steps.
 
-## 6. F003 — Mailchimp Lambda Vertical Slice (renumbered from v1's F002, expanded) — ✅ IMPLEMENTED
+## 6. F003 — Mailchimp Lambda Vertical Slice (renumbered from v1's F002, expanded) — ✅ CODE COMPLETE / FROZEN
 
-See `epcc-progress.md` Session 8 for the full implementation report (files, test results,
-deviations). One deviation worth flagging here: subtask 11's "minimal DynamoDB audit write per
-call" was initially missed during implementation (the response envelope was built, but no audit
-table/write) and caught before this feature was reported complete — a sixth DynamoDB table
-(`aloapp-audit`, partition `userId`/sort `executionId`, write-only grant) plus an `AuditRepository`
-port were added to close that gap. See epcc-progress.md Session 8 for the full account.
+See `epcc-progress.md` Sessions 8-9 for the full implementation report and its subsequent status
+correction (files, test results, deviations). One deviation worth flagging here: subtask 11's
+"minimal DynamoDB audit write per call" was initially missed during implementation (the response
+envelope was built, but no audit table/write) and caught before this feature was reported complete
+— a sixth DynamoDB table (`aloapp-audit`, partition `userId`/sort `executionId`, write-only grant)
+plus an `AuditRepository` port were added to close that gap.
+
+**Final status, three separate axes (do not conflate them):**
+- **F003 CODE: COMPLETE / FROZEN.** Handlers, entitlement/usage/audit, secret resolution, response
+  envelope, MCP local/saas split — all implemented and tested per Session 8.
+- **F003 CDK/infrastructure wiring: COMPLETE.** The `TokenAuthorizer` is created and attached to
+  exactly the two Mailchimp Methods; proven via CDK `Template` assertions (`CUSTOM` auth type, a
+  real `AuthorizerId`, TTL=0, the 4 auth routes still `NONE`). This is accepted as the F003
+  implementation-level proof.
+- **F003 live AWS verification: PENDING.** No real deployed AWS invocation has yet proven that (1)
+  an invalid access token cannot reach the Mailchimp Lambda, (2) a valid access token reaches it,
+  (3) the canonical `userId` propagates through the real, deployed API Gateway Authorizer context.
+  The CDK-assertion proof above is structural/synthesis-time only, not a live call. This is
+  tracked as a deferred deployment-verification task (see `epcc-features.json`'s `deferred` array)
+  and is **not a blocker for F004** or any other feature.
+- **Mailchimp commercial quota: PENDING PRODUCT DECISION.** `MAILCHIMP_MONTHLY_REQUEST_LIMIT` has
+  no invented default, by design — `EnvUsageLimitProvider` fails fast until an operator configures
+  a real number. Until then, a real SaaS Mailchimp deployment cannot execute billable requests
+  successfully. This does not invalidate the generic `UsageChecker`/`UsageCounterRepository`
+  implementation, which is complete, tested, and product-agnostic.
 
 **Target final request path** (this is the reference pattern F004, and later Lusha, must follow):
 

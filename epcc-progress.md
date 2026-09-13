@@ -490,3 +490,49 @@ session initially missed and then closed before reporting completion.
 F004 (Gmail SaaS Rebuild) is next - explicitly not started in this session, per instruction.
 
 ---
+
+## Session 9: F003 STATUS CORRECTION - 2026-09-12
+
+### Summary
+Documentation-only correction, requested before freezing F003: Session 8's completion report
+correctly disclosed that the Authorizer-attachment proof (subtask 14) is a CDK Template-assertion,
+not a live AWS call, and that `MAILCHIMP_MONTHLY_REQUEST_LIMIT` is intentionally unset - but it did
+not yet record these as their own explicit, separately-tracked statuses, and no deferred task
+existed yet for the real-AWS verification work. No production code changed in this session.
+
+### Documentation Corrections Made
+1. **Live Authorizer verification.** The CDK assertions (`authorizerExistsWithCachingDisabled`,
+   `bothMailchimpMethodsReferenceTheAuthorizerAndRequireCustomAuth`) prove structurally that the
+   Mailchimp routes use `CUSTOM` authorization, reference the real `TokenAuthorizer`, that the 4
+   auth routes remain public, and that the Authorizer's cache TTL is zero. This is accepted as the
+   F003 implementation-level proof. It is NOT a live deployed-AWS invocation proving an invalid
+   token is rejected, a valid token reaches the Lambda, and userId propagates through a real
+   Authorizer context - that has not been performed. Recorded explicitly in `epcc-features.json`
+   (`F003._liveAwsVerificationStatus`, subtask 14's `_deviation`) and `EPCC_PLAN.md` §6. Added a
+   new `deferred` entry: "F003 live AWS deployment verification" - not a blocker for F004.
+2. **Mailchimp monthly request limit.** Confirmed `EnvUsageLimitProvider`'s fail-fast behavior is
+   unchanged and correct - no default was ever invented, and none was added now. Recorded
+   explicitly as `F003._mailchimpCommercialQuotaStatus: "PENDING PRODUCT DECISION"` in
+   `epcc-features.json` and a new `deferred` entry, noting this does not invalidate the generic,
+   already-complete `UsageChecker`/`UsageCounterRepository` implementation - only that a real
+   deployment cannot process billable Mailchimp requests until a number is chosen and configured.
+
+### Files Changed
+`EPCC_PLAN.md` (§6 status block), `epcc-features.json` (F003 status fields, subtask 14's
+`_deviation` text, two new `deferred` entries), `epcc-progress.md` (this entry). No source files
+touched - production code was correct and unchanged.
+
+### F003 Final Status
+- **F003 CODE: COMPLETE / FROZEN**
+- **F003 CDK/infrastructure wiring: COMPLETE**
+- **F003 live AWS verification: PENDING** (deferred task added; not a blocker for F004)
+- **Mailchimp commercial quota: PENDING PRODUCT DECISION** (deferred; does not invalidate the
+  generic usage-checking implementation)
+
+F001 and F002 were not reopened or modified.
+
+### Next Session
+F004 (Gmail SaaS Rebuild) may begin safely - explicitly not started in this session, per
+instruction.
+
+---
