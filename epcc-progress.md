@@ -997,3 +997,68 @@ before any credit-spending logic is written, and the S3 object-reference handoff
 local xlsx handoff) before the production chained flow is complete.
 
 ---
+
+## Session 13: F005 Lusha Planning (V3 Discovery Applied) - 2026-09-13
+
+### Summary
+A verified Lusha V3 API discovery document was supplied as external ground truth for F005 planning
+(explicitly not to be replaced with assumptions, with its own STOP instruction if implementation
+later contradicts it). This session applied that discovery to `EPCC_PLAN.md` (new §13) and
+`epcc-features.json` (new `F005` feature entry, `status: "planned"`). **Planning only - no
+`common-lusha`/`services/lusha-service`/`mcp/lusha-mcp` code was written.** F001-F004A remain
+untouched.
+
+### Contradiction Identified and Resolved
+§11's original conceptual Lusha flow assumed `search_prospects` was free (zero provider credits).
+The discovery document itself explicitly corrects this: Lusha API search/prospecting may consume
+credits depending on operation/result volume, separate from reveal/enrich cost. This is not a
+contradiction I resolved by silent judgment call - the discovery names it as a correction to the
+earlier design. `EPCC_PLAN.md` §11's flow paragraph is now marked superseded with a pointer to §13;
+the matching `epcc-features.json` deferred note was corrected the same way, in place.
+
+### What Was Verified vs. What Remains to Confirm
+Verified (per the discovery): V3 is current; search/preview -> enrich/reveal pattern exists;
+preview metadata and `canReveal`-style fields exist; an account-usage capability exists;
+`billing.creditsCharged`-style post-operation metadata exists; email/phone have different credit
+economics; search may itself cost credits; bulk enrichment exists; Data Waterfall changes pricing;
+actual charge can differ from static pricing assumptions. Still to confirm at implementation time,
+against real provider material or the actual development account - not invented now: the exact
+account-usage route (two inconsistent candidate paths are documented), exact provider DTO field
+names/types, exact current per-plan pricing, exact current batch sizes, exact rate limits, and
+whether preview/quote metadata is sufficient for every reveal scenario.
+
+### Target Flow and Domain Capabilities (from the discovery, now in EPCC_PLAN.md §13)
+get provider usage -> search/prospect -> inspect preview metadata -> derive a quote for
+credit-consuming reveal/enrich -> present cost -> require explicit confirmation -> enforce
+`maxCredits` -> perform reveal/enrich -> read actual provider billing metadata -> return actual
+spend + remaining credits. Domain capabilities kept separate on purpose: `searchContacts`,
+`getCreditUsage`, `quoteContactReveal`, `revealContacts`.
+
+### Two Independent Quota Systems
+aloApp's own `LUSHA_MONTHLY_REQUEST_LIMIT=1000` (§11, unchanged, already closed V1 policy) and the
+user's Lusha provider-credit balance are enforced independently. A user can have aloApp executions
+remaining but zero Lusha credits; credit-consuming reveal/enrich then blocks with
+`PROVIDER_CREDITS_EXHAUSTED` regardless of the aloApp `USAGE_LIMIT_EXCEEDED` path F004A already
+built.
+
+### Response Envelope
+`SaasSuccessResponse`/`SaasErrorResponse` will need an additive `providerUsage` block plus
+`CREDIT_COST_CHANGED`/`PROVIDER_CREDITS_EXHAUSTED` error details whenever F005 is actually built -
+not a redesign of the existing envelope Mailchimp/Gmail already use unchanged.
+
+### Live Lusha MCP Tools Available, Not Used
+This session's environment has live `mcp__claude_ai_Lusha__*` tools connected (`account_usage`,
+`contacts_search`, `prospecting_contact_search`/`enrich`, `purchase_options`, and others) that could
+resolve several "still to confirm" items directly against the real API. None were called during
+this planning pass: search and enrich are exactly the operations this document just established may
+cost real provider credits, so exercising them without an explicit go-ahead would risk real spend
+against a live account. Noted in both `EPCC_PLAN.md` §13 and `epcc-features.json`'s
+`F005._verifiedDiscovery` as the natural first implementation-time step (starting with the free,
+read-only `account_usage`/filter-catalog calls) once F005 coding actually begins.
+
+### Files Changed
+`EPCC_PLAN.md` (§11 Lusha flow paragraph marked superseded; new §13 F005 planning section);
+`epcc-features.json` (new `F005` feature entry, `status: "planned"`, 8 pending subtasks; corrected
+the stale "search/preview is free" deferred note in place). No source code changed.
+
+### F005 Status: 🔶 PLANNING ONLY - implementation not started.

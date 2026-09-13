@@ -187,6 +187,51 @@
         {"name": "Update MailchimpLambdaContext/GmailLambdaContext component scans for the new infrastructure.usage package", "estimatedHours": 0.25, "status": "done"},
         {"name": "Tests: general (UsageChecker/UsageCounterRepository), Mailchimp, Gmail, period-abstraction, concurrency-under-contention", "estimatedHours": 1.25, "status": "done"}
       ]
+    },
+    {
+      "id": "F005",
+      "name": "Lusha Vertical Slice",
+      "description": "Lusha Lambda vertical slice following F003's reference pattern, with an independent provider-credit safety model (search/preview -> quote -> explicit-confirmation reveal/enrich) layered on top of aloApp's own per-product usage quota. Built around verified Lusha V3 API discovery (EPCC_PLAN.md §13), not invented assumptions.",
+      "implementationOrder": 6,
+      "dependencies": ["F001", "F002", "F003", "F004", "F004A"],
+      "blockedBy": ["F001", "F002", "F003", "F004", "F004A"],
+      "estimatedHours": null,
+      "planReference": "EPCC_PLAN.md#13-f005--lusha-vertical-slice--planning-v3-discovery-applied-no-code-written",
+      "acceptanceCriteria": [
+        "searchContacts, getCreditUsage, quoteContactReveal, and revealContacts are kept as separate domain capabilities, not collapsed into one opaque action",
+        "Search/prospecting is never assumed free - provider billing metadata is surfaced whenever the provider returns a charge for a search/prospect call",
+        "No material reveal/enrich credit spend executes without confirmSpend=true from the caller - the LLM never autonomously triggers a credit-consuming call",
+        "maxCredits is enforced as a hard boundary - if current required cost exceeds it, block with CREDIT_COST_CHANGED (quotedCredits vs currentRequiredCredits) and require re-confirmation, never silently spend more",
+        "aloApp's own LUSHA_MONTHLY_REQUEST_LIMIT=1000 business-execution quota and the user's separate Lusha provider-credit balance are enforced independently - insufficient provider credits block with PROVIDER_CREDITS_EXHAUSTED regardless of remaining aloApp allowance",
+        "estimatedCredits (aloApp's pre-flight quote) and creditsCharged (the provider's actual post-operation charge) are kept as distinct fields, never conflated",
+        "Provider pricing (email/phone/company reveal cost, Data Waterfall pricing) is never hardcoded as a business rule when the provider exposes real pricing/cost metadata",
+        "Account-usage is not polled before/after every trivial operation given its own documented provider rate limit",
+        "SaasSuccessResponse/SaasErrorResponse are extended additively (providerUsage block, CREDIT_COST_CHANGED/PROVIDER_CREDITS_EXHAUSTED error details) with zero change to Mailchimp/Gmail's existing use of the envelope",
+        "The MCP adapter never calls Lusha directly in SaaS mode and never decides to bypass confirmation - confirmSpend/maxCredits/credit-availability enforcement lives in the aloApp backend only",
+        "Any mismatch between this planning input and real provider behavior discovered during implementation is reported as a STOP (actual endpoint/fields/expected behavior/mismatch/fallback options/recommendation), not silently papered over"
+      ],
+      "status": "planned",
+      "_verifiedDiscovery": "2026-09-13: a Lusha V3 API discovery document was supplied as verified external input (EPCC_PLAN.md §13) and used to correct §11's original conceptual flow, which had wrongly assumed search_prospects was always free. Verified: V3 is current; search/preview -> enrich/reveal pattern exists; preview metadata and canReveal-style fields exist; an account-usage capability exists; billing.creditsCharged-style post-operation metadata exists; email/phone have different credit economics; search may itself cost credits; bulk enrichment exists; Data Waterfall changes pricing; actual charge can differ from static pricing assumptions. Still to confirm at implementation time against real provider material or the actual development account (not invented now): the exact account-usage route (two candidate paths documented, inconsistently), exact provider DTO field names/types, exact current per-plan pricing, exact current batch sizes, exact rate limits, and whether preview/quote metadata is sufficient for every reveal scenario. Live mcp__claude_ai_Lusha__* tools are available in this environment (account_usage, contacts_search, prospecting_contact_search/enrich, purchase_options, etc.) and are the intended way to resolve those still-to-confirm items once implementation actually begins - none were called during this planning pass since several (search, enrich) are exactly the operations now known to potentially cost real provider credits.",
+      "_stopConditions": [
+        "/v3/contacts/search does not behave as described",
+        "/v3/contacts/enrich does not expose required billing/reveal information",
+        "account usage path differs materially from both documented candidates",
+        "canReveal/pricing information is absent",
+        "actual account credit balance cannot be obtained",
+        "provider cost cannot be estimated safely before an expensive reveal",
+        "Data Waterfall creates pricing behavior incompatible with maxCredits enforcement",
+        "provider does not expose enough information to prevent unauthorized overspend"
+      ],
+      "subtasks": [
+        {"name": "Confirm exact account-usage route + response fields against real provider material/dev account", "estimatedHours": null, "status": "pending"},
+        {"name": "searchContacts + preview/canReveal DTO mapping", "estimatedHours": null, "status": "pending"},
+        {"name": "getCreditUsage (account usage, cached/rate-limit-aware)", "estimatedHours": null, "status": "pending"},
+        {"name": "quoteContactReveal (application-level estimate, not a provider-guaranteed reservation)", "estimatedHours": null, "status": "pending"},
+        {"name": "revealContacts (confirmSpend + maxCredits enforcement, CREDIT_COST_CHANGED path)", "estimatedHours": null, "status": "pending"},
+        {"name": "SaasSuccessResponse/SaasErrorResponse additive providerUsage/CREDIT_COST_CHANGED/PROVIDER_CREDITS_EXHAUSTED extension", "estimatedHours": null, "status": "pending"},
+        {"name": "Lambda handlers following F003's reference pattern (entitlement -> aloApp usage reserve -> provider credit checks -> execution -> release-on-failure -> audit)", "estimatedHours": null, "status": "pending"},
+        {"name": "Tests across search/quote/reveal/confirmation/maxCredits/cost-drift/independent-quota scenarios", "estimatedHours": null, "status": "pending"}
+      ]
     }
   ],
   "deferred": [
@@ -211,7 +256,7 @@
       "planReference": "EPCC_PLAN.md#7-f004--gmail-saas-rebuild-renumbered-from-v1s-f003"
     },
     {
-      "note": "Lusha monthly aloApp execution allowance: DECISION CLOSED 2026-09-13, LUSHA_MONTHLY_REQUEST_LIMIT=1000 ($9.99/mo, warn@100 aloApp executions remaining) - see EPCC_PLAN.md §11. This is NOT the primary user-facing limit for Lusha: provider reveal/enrichment credits are a separate resource, closed in DESIGN (search/preview is free; get_reveal_quote estimates cost; reveal_contacts spends credits and requires {confirmSpend:true, expectedCredits, maxCredits}; a cost-drift between quote and execution blocks with CREDIT_COST_CHANGED rather than silently spending more; insufficient provider credits block independently of aloApp's own remaining allowance; post-execution responses carry both aloApp usage and providerUsage blocks). The REAL Lusha API's provider-credit semantics (balance query, pre-flight cost quoting, per-contact vs per-field cost, bulk-reveal cost, post-execution consumed/remaining reporting, which search fields are free) are NOT yet discovered/confirmed - required before any Lusha credit-spending code is written. Nothing about this is implemented yet; Lusha does not have a Lambda vertical slice at all (still pre-F005, see the other Lusha deferred entry above). SaasSuccessResponse/SaasErrorResponse (common-platform) will need an additive providerUsage field and CREDIT_COST_CHANGED error detail fields whenever this is built - not a redesign of the existing envelope.",
+      "note": "Lusha monthly aloApp execution allowance: DECISION CLOSED 2026-09-13, LUSHA_MONTHLY_REQUEST_LIMIT=1000 ($9.99/mo, warn@100 aloApp executions remaining) - see EPCC_PLAN.md §11. This is NOT the primary user-facing limit for Lusha: provider reveal/enrichment credits are a separate resource. SUPERSEDED IN PART 2026-09-13 by verified Lusha V3 discovery (EPCC_PLAN.md §13, F005 feature entry): the 'search/preview is free' premise below is corrected - API search/prospecting may itself consume provider credits depending on operation/result volume. The rest of the original DESIGN closure still holds: get_reveal_quote (now quoteContactReveal) estimates cost; reveal_contacts (now revealContacts) spends credits and requires {confirmSpend:true, expectedCredits, maxCredits}; a cost-drift between quote and execution blocks with CREDIT_COST_CHANGED rather than silently spending more; insufficient provider credits block independently of aloApp's own remaining allowance (PROVIDER_CREDITS_EXHAUSTED); post-execution responses carry both aloApp usage and providerUsage blocks, with estimatedCredits kept distinct from the provider's actual creditsCharged. Exact account-usage route, provider DTO field names, per-plan pricing, batch sizes, and rate limits remain implementation-time confirmations against real provider material - see F005._verifiedDiscovery. Nothing about this is implemented yet; Lusha does not have a Lambda vertical slice at all (F005 is planning-only so far). SaasSuccessResponse/SaasErrorResponse (common-platform) will need an additive providerUsage field and CREDIT_COST_CHANGED/PROVIDER_CREDITS_EXHAUSTED error detail fields whenever this is built - not a redesign of the existing envelope.",
       "planReference": "EPCC_PLAN.md#11-usage--commercial-policy--closed-v1"
     },
     {
