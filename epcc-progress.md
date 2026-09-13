@@ -1253,4 +1253,49 @@ has always had).
 See `EPCC_PLAN.md` §14 point 1 for the full list (17 new files, 17 modified files across
 common-lusha, common-platform, services/lusha-service, infra/platform-cdk, plus 3 pom.xml updates).
 
-### F005 Status: ✅ COMPLETE (Java/CDK implementation). No feature was started after F005.
+### F005 Status: ✅ CORE BACKEND COMPLETE (Java/CDK implementation) - see Session 17 for the status
+correction that clarifies this is not the same as F005 being fully product-complete. No feature was
+started after F005.
+
+---
+
+## Session 17: F005 Status Correction (Documentation Only) - 2026-09-13
+
+### Summary
+Corrected how F005 is represented in the tracking docs - **no production code was changed**. F005
+was previously recorded as simply "✅ COMPLETE," which overstated readiness: the Java/CDK backend
+vertical slice is complete, but two product-facing pieces (a production MCP adapter, end-user
+credential onboarding) and one verification piece (live provider validation) remain open. F005 is
+now tracked as four independently-tracked pieces instead of one status:
+
+- **F005 CORE BACKEND: COMPLETE / FROZEN**
+- **F005 PRODUCTION MCP** (`mcp/lusha-mcp` SaaS adapter): **PENDING**
+- **F005 INTEGRATION CREDENTIAL ONBOARDING** (end-user Lusha connect/configure UX): **PENDING** - to
+  be implemented through the platform/portal integration-management flow, not inside `common-lusha`
+  business logic
+- **F005 LIVE PROVIDER VERIFICATION** (real-credit validation against the actual Lusha API):
+  **PENDING**
+- **Workspace Tables: DEFERRED / OUT OF CORE MVP PATH** (unchanged from §13/§13.2)
+
+### What the Core Backend Piece Actually Includes
+Account-usage abstraction, search/preview, quote, confirmation enforcement, `maxCredits`,
+reveal/enrich, provider-credit reporting, aloApp usage integration, audit, and four protected
+Lambda endpoints (`GET /lusha/usage`, `POST /lusha/search`, `POST /lusha/reveal/quote`,
+`POST /lusha/reveal`).
+
+### What It Does NOT Yet Include
+A production `mcp/lusha-mcp` SaaS adapter; end-user Lusha credential configuration/connect UX; and
+real-credit live provider validation. None of these three was ever claimed as built in Session 16's
+own completion report (item 12 explicitly said MCP was not built, items 15-17 named live-provider
+and real-credit gaps) - this correction makes that visible in the feature's headline status rather
+than only in the report body, so a later session or reader skimming just the status line doesn't
+mistake "backend complete" for "product complete."
+
+### Files Changed
+`EPCC_PLAN.md` (§14's header and opening corrected to the four-piece status table; point 18
+reworded to "satisfied for the core backend piece only"); `epcc-features.json` (F005's `status`
+changed from `"complete"` to `"core_complete"`, new `_statusCorrection` field, 3 new `pending`
+subtasks for the three open pieces). No source code, tests, or CDK changed.
+
+### F005 Status: Four pieces tracked independently (see table above) - not represented as fully
+product-complete. The backend implementation itself was not reopened or modified.

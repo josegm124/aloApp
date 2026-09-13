@@ -859,12 +859,29 @@ own quota, and provider-credit reporting. Workspace Tables stay out of core scop
 start writing `common-lusha`/`services/lusha-service`/`mcp/lusha-mcp` code - this section resolves
 the two blockers as design decisions; it does not itself begin that implementation.
 
-## 14. F005 — Lusha Vertical Slice — ✅ IMPLEMENTED (Java/CDK; MCP not built)
+## 14. F005 — Lusha Vertical Slice — CORE BACKEND COMPLETE, NOT PRODUCT-COMPLETE
+
+**Status correction (2026-09-13, documentation only - no code changed by this correction).** F005
+is **not** fully product-complete. It is split into four independently-tracked pieces:
+
+| Piece | Status |
+|---|---|
+| **F005 core backend** (Java/CDK vertical slice) | **COMPLETE / FROZEN** |
+| **F005 production MCP** (`mcp/lusha-mcp` SaaS adapter) | **PENDING** |
+| **F005 integration credential onboarding** (end-user Lusha connect/configure UX) | **PENDING** - to be implemented through the platform/portal integration-management flow, not inside `common-lusha` business logic |
+| **F005 live provider verification** (real-credit validation against the actual Lusha API) | **PENDING** |
+| Workspace Tables | **DEFERRED / OUT OF CORE MVP PATH** (unchanged from §13/§13.2 - not reopened) |
 
 Implemented 2026-09-13, following F003's reference pattern. F001-F004A stayed functionally frozen;
-Mailchimp/Gmail's own regression suites (33/33, 29/29) are unchanged. `mcp/lusha-mcp`'s production
-SaaS adapter was **not** built in this pass - the spec's MCP constraints are recorded here as a
-requirement for that future work, not implemented code (see "MCP architecture" below).
+Mailchimp/Gmail's own regression suites (33/33, 29/29) are unchanged. The core backend piece
+**includes**: account-usage abstraction, search/preview, quote, confirmation enforcement,
+`maxCredits`, reveal/enrich, provider-credit reporting, aloApp usage integration, audit, and four
+protected Lambda endpoints. It **does not yet include**: a production `mcp/lusha-mcp` SaaS adapter,
+end-user Lusha credential configuration/connect UX, or real-credit live provider validation - these
+three remain open, tracked separately above, and are not implied complete by "core backend
+COMPLETE / FROZEN". The backend implementation itself was not reopened or changed to produce this
+correction - see epcc-progress.md's Session 16 entry for the implementation and Session 17 for this
+status correction.
 
 **Reused as-is, not duplicated.** `LushaClient`/`LushaHttpClient` (V3 adapter, already modeled on
 search/preview → enrich/reveal with `ContactPreview.canReveal`/`Billing.creditsCharged` - this
@@ -1000,9 +1017,11 @@ confirmation before a real production deployment should be trusted. `mcp/lusha-m
 is unbuilt. No Lusha "connect" endpoint exists yet (same gap Mailchimp has always had - integration
 provisioning is assumed to exist by other means).
 
-**18. F005 acceptance criteria: satisfied**, against the criteria recorded in `epcc-features.json`
-- all eleven original criteria plus the six criteria added when the two discovery blockers were
-resolved. The two items explicitly deferred by this feature's own scope (Workspace Tables,
-`mcp/lusha-mcp`) are documented as such, not silently dropped.
+**18. F005 acceptance criteria: satisfied for the core backend piece only**, against the criteria
+recorded in `epcc-features.json` - all eleven original criteria plus the six criteria added when the
+two discovery blockers were resolved. This is not the same as F005 being fully product-complete: as
+corrected above, production MCP, integration credential onboarding, and live provider verification
+remain PENDING, and Workspace Tables remain DEFERRED/OUT OF CORE MVP PATH - all documented as such,
+not silently dropped.
 
 No other feature was started after F005.
