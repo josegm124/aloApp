@@ -1130,3 +1130,52 @@ changed.
 ### F005 Status: 🔶 PLANNING ONLY, discovery advanced - implementation still not started. Two new
 items block a fully safe implementation: the `table_get_entities` billing contradiction, and the
 Lusha-account-to-aloApp-user mapping product decision.
+
+---
+
+## Session 15: F005 Discovery Blockers Resolved (Design Decisions) - 2026-09-13
+
+### Summary
+Both open items from Session 14 were resolved as explicit design decisions (not as newly-discovered
+provider facts - the underlying technical uncertainty about `table_get_entities` billing is still
+unconfirmed, and Lusha's real per-account credit-sharing behavior is still provider-side and
+variable). `EPCC_PLAN.md` §13.2 records the resolution; `epcc-features.json`'s F005 entry gained a
+`_discoveryStatus: RESOLVED` marker, two resolved subtasks, and six new acceptance criteria.
+**F005 is now sized and ready for implementation - no code was written in this pass.**
+
+### 1. `table_get_entities` / Workspace Tables
+Decision: treat as **credit-consuming until proven otherwise** - the tool's own "free" claim isn't
+trusted as the billing authority against `account_usage`'s conflicting live pricing map and public
+Lusha Tables documentation describing row-billed reads. It will not be called by F005, and **no
+core F005 capability depends on Workspace Tables at all** - Tables integration is out of core scope
+entirely, not merely deferred-but-needed. Tracked as `TABLE_READ_BILLING_SEMANTICS = DEFERRED /
+REQUIRES PROVIDER CONFIRMATION`, explicitly not a blocker for core search/reveal/enrich.
+
+### 2. Lusha Credit Ownership Model
+Decision: provider credits are **provider-owned state**, never something aloApp calculates
+privately per user. No one-Lusha-account-per-aloApp-tenant rule is introduced. A `creditScope`
+(`ACCOUNT_SHARED_POOL`/`USER_LIMIT`/`API_KEY_LIMIT`/`UNKNOWN`) may be recorded only when the
+provider's own response identifies it - `UNKNOWN` is an accepted, expected value. `aloApp
+ownership` (which aloApp user/tenant owns an integration - unchanged, still enforced by existing
+`IntegrationMetadata`/`SecretStore` isolation) is kept conceptually and architecturally separate
+from `provider credit ownership` (what Lusha-side pool or limit that credential draws against) -
+one user's spend may reduce what another sees if their credentials share a pool, and aloApp
+reflects that rather than pretending isolation the provider doesn't actually provide.
+`PROVIDER_CREDITS_EXHAUSTED` is defined against the effective credit availability visible to the
+credential in use - nothing computed or inferred beyond that. Credit balance caching, if used, is a
+timestamped snapshot only (`{provider, creditsRemaining, creditScope, observedAt}`) - DynamoDB is
+never the authoritative ledger, and a stale snapshot is never trusted to authorize a material spend
+when a fresh provider check is required and available.
+
+### F005 Core Scope Reconfirmed
+Account usage, search/preview, reveal/enrich, quote, explicit confirmation, `maxCredits`, actual
+`billing.creditsCharged`, aloApp's own quota, and provider-credit reporting. Workspace Tables
+excluded entirely.
+
+### Files Changed
+`EPCC_PLAN.md` (new §13.2 resolution subsection); `epcc-features.json` (F005: new
+`_discoveryStatus` field, two subtasks marked `done` with resolution notes, six new acceptance
+criteria replacing the two blocking ones). No source code changed.
+
+### F005 Status: 🔶 READY FOR IMPLEMENTATION - both discovery blockers resolved as design decisions;
+implementation has not yet started, pending an explicit instruction to begin.

@@ -802,3 +802,59 @@ model are now real and confirmed - enough to design DTOs, the domain capability 
 confirm/`maxCredits` guardrail with confidence. Still blocking a complete, safe implementation: the
 `table_get_entities` billing contradiction above, and the one-Lusha-account-per-how-many-aloApp-users
 product decision. Lusha implementation still has not started.
+
+### 13.2 Resolution of the two §13.1 blockers (2026-09-13) — F005 unblocked for sizing/implementation
+
+**1. `table_get_entities` / Workspace Tables — DEFERRED, not resolved as a fact.** Decision: treat
+`table_get_entities` as **credit-consuming until proven otherwise**. The tool's own "does not
+consume credits" description cannot be trusted as the billing authority: it directly conflicts with
+`account_usage`'s live pricing map (a `tableRead` action, 1 credit/25 rows, naming exactly this
+tool), and current public Lusha Tables documentation also describes table-entity reads as billed by
+rows returned. `table_get_entities` will **not** be called during F005 discovery or implementation,
+and **no core F005 capability depends on reading Lusha Workspace Tables** - Tables integration is
+explicitly out of F005's core scope, not merely deferred-but-needed. Tracked as:
+`TABLE_READ_BILLING_SEMANTICS = DEFERRED / REQUIRES PROVIDER CONFIRMATION`. This is not a blocker
+for core contact/company search and reveal/enrich functionality, which never touches Workspace
+Tables.
+
+**2. Lusha credit ownership model — RESOLVED as a design principle, not as a discovered fact.**
+§13.1's finding (credits pool at the Lusha-account level in the one account inspected) is **not**
+generalized into a hard product requirement. Lusha's real behavior can vary by team/account
+configuration: a shared account-wide pool, a per-user limit, a group limit, or an API-key-specific
+limit are all legitimate possibilities - a Lusha API key belongs to a specific Lusha user and
+ultimately draws against whatever provider-side policy applies to that key/user/account. aloApp
+therefore treats **provider credits as provider-owned state**, never as a value aloApp calculates
+or assumes:
+- **No private per-aloApp-user Lusha balance is ever calculated.** `PROVIDER_CREDITS_EXHAUSTED` is
+  defined against the effective credit availability the *provider* reports for the credential
+  actually used by the current Lusha integration - nothing else. If two aloApp users' integrations
+  happen to draw on the same underlying Lusha team pool, one user's reveal can reduce what the
+  other subsequently sees, and aloApp reflects that rather than pretending isolation that doesn't
+  exist providerside.
+- **A conceptual `creditScope` may be recorded when the account-usage response supports it** -
+  `ACCOUNT_SHARED_POOL` / `USER_LIMIT` / `API_KEY_LIMIT` / `UNKNOWN`. `UNKNOWN` is an acceptable,
+  expected value when the response can't identify scope; nothing is invented to fill the gap. The
+  real provider response stays authoritative over any cached/labeled scope.
+- **ALOAPP OWNERSHIP stays fully separate from PROVIDER CREDIT OWNERSHIP.** An aloApp Lusha
+  integration is still owned by exactly one aloApp user/tenant under aloApp's existing entitlement/
+  integration-metadata authorization rules (unchanged, already enforced by `IntegrationMetadata`
+  keyed per userId and per-integration `SecretStore` references) - that tenant isolation is
+  untouched by whatever the *provider* does with credits behind that credential. User A must never
+  be able to obtain User B's Lusha API key or integration metadata, regardless of whether their
+  provider-side credits happen to be pooled.
+- **No one-Lusha-account-per-aloApp-tenant requirement is introduced.** This was explicitly not
+  assumed before and is explicitly not assumed now.
+- **Credit balance storage: DynamoDB is never the authoritative ledger.** The provider's own account
+  usage is authoritative. If a balance is cached at all (for UX or to avoid hammering the rate
+  limit), it is stored only as a time-stamped snapshot -
+  `{provider, creditsRemaining, creditScope, observedAt}` - and a cached value is never treated as
+  current when authorizing a *material* spend if a fresh provider check is required and available;
+  a stale snapshot is a UX hint, never a spend-authorization source.
+
+**F005 core scope, confirmed unchanged by this resolution:** account usage, search/preview,
+reveal/enrich, quote, explicit confirmation, `maxCredits`, actual `billing.creditsCharged`, aloApp's
+own quota, and provider-credit reporting. Workspace Tables stay out of core scope entirely.
+
+**F005 is now sized and ready for implementation to begin**, pending an explicit instruction to
+start writing `common-lusha`/`services/lusha-service`/`mcp/lusha-mcp` code - this section resolves
+the two blockers as design decisions; it does not itself begin that implementation.
