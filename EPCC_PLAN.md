@@ -279,11 +279,10 @@ plus an `AuditRepository` port were added to close that gap.
   The CDK-assertion proof above is structural/synthesis-time only, not a live call. This is
   tracked as a deferred deployment-verification task (see `epcc-features.json`'s `deferred` array)
   and is **not a blocker for F004** or any other feature.
-- **Mailchimp commercial quota: PENDING PRODUCT DECISION.** `MAILCHIMP_MONTHLY_REQUEST_LIMIT` has
-  no invented default, by design — `EnvUsageLimitProvider` fails fast until an operator configures
-  a real number. Until then, a real SaaS Mailchimp deployment cannot execute billable requests
-  successfully. This does not invalidate the generic `UsageChecker`/`UsageCounterRepository`
-  implementation, which is complete, tested, and product-agnostic.
+- **Mailchimp commercial quota: CLOSED (2026-09-13).** `MAILCHIMP_MONTHLY_REQUEST_LIMIT=500`,
+  warning at 50 remaining, $9.99/mo — see §11. Not yet configured in any deployed environment
+  (`EnvUsageLimitProvider` still fails fast until an operator sets the real env var), but the value
+  itself is no longer an open product decision.
 
 **Target final request path** (this is the reference pattern F004, and later Lusha, must follow):
 
@@ -369,6 +368,12 @@ Two corrections against this section, both documented rather than silently made:
 
 Both are also recorded in `epcc-features.json`'s F004 entry (`_deviation` fields).
 
+**Gmail commercial quota: CLOSED (2026-09-13).** `GMAIL_MONTHLY_REQUEST_LIMIT=2000`, warning at 200
+remaining, $9.99/mo — see §11. Not yet configured in any deployed environment, but the value itself
+is no longer an open product decision. §11 also closes the multi-account counting rule
+(one user action fanning out across several connected Gmail accounts is still one execution,
+never multiplied) — already how F004's usage-metering was built, no code change needed.
+
 ## 8. Architecture Decisions — Closed (v3)
 
 All five items previously open here are now final, per your explicit direction. None are
@@ -423,6 +428,97 @@ effect in code and CDK.
 - No contradiction found for D3/D4 — `SecretProvider` being an existing port interface, and
   `common-core`'s existing `infrastructure/` subpackage convention, both already match the pattern
   these decisions require.
+- **Usage period key is calendar-month, not billing-cycle** (found 2026-09-13, see §11): `UsageChecker.currentPeriod()`
+  uses `YearMonth.now(clock)`. §11's closed billing-cycle policy requires a per-user
+  `periodStart`/`periodEnd` instead. Not fixed here — no subscription/billing-anchor data exists
+  yet to compute a real cycle from; tracked as a required change whenever Stripe/subscription
+  billing is built.
+- **Usage is incremented before the business action is known to succeed** (found 2026-09-13, see
+  §11): every F003/F004 Lambda handler calls `usageChecker.checkAndIncrement(...)` *before*
+  invoking its use case, so a downstream failure (missing secret, provider error, malformed
+  post-parse data) still consumes a unit of quota — contradicting §11's "count only a successful
+  billable business execution" rule. Not fixed here (explicitly out of scope for this update);
+  requires splitting `UsageChecker` into a read-only limit check plus a separate post-success
+  increment, and updating every existing handler's call order.
 
 **`EPCC_EXPLORE.md`**: no correction needed — it describes the current repo state, which none of
 these decisions change; it remains accurate as-is.
+
+## 11. Usage & Commercial Policy — Closed (V1)
+
+Final, non-negotiable usage-policy decisions (2026-09-13). Supersedes any earlier placeholder
+language about quotas in §6/§7. Not revisited absent a real provider/API limitation.
+
+**General model:**
+- Usage limits are **per product**, never a shared/global aloApp pool. The bundle activates every
+  product but each keeps its own independent allowance — already how `UsageCounterRepository` is
+  keyed (`userId`, `product`, `period`), no change needed.
+- A "request" for aloApp quota purposes is **one business execution the user initiated**, not one
+  internal provider HTTP call — one Mailchimp export counts as 1 even if it calls the Mailchimp API
+  4 times internally. Already how every handler calls `UsageChecker` (once per invocation) — no
+  change needed.
+- Usage periods follow the **user's billing cycle**, not the calendar month. Lazy reset only (no
+  cron/EventBridge sweep): `if now >= periodEnd: start a new period, used = 0`. **Contradiction with
+  current code — see §10.**
+- Only a **successful** billable execution consumes quota. Never consumed by: invalid JWT, invalid/
+  expired entitlement, malformed request, contract/validation failure, integration not configured,
+  missing required data, failed test-connection, aloApp login/refresh/logout, automatic provider
+  token refresh, internal retries, or (for V1) provider failures in general — an explicit future
+  exception would be needed and documented if some provider operation has a real unavoidable
+  external cost before failing. **Contradiction with current code — see §10.**
+- Warning at ≤10% remaining: non-blocking, returned on every successful execution under the
+  threshold, no "already warned" state tracked. Already matches `UsageChecker` (`WARNING_THRESHOLD
+  = 0.10`, no dedup state) — no change needed.
+- Zero remaining: block with a structured `USAGE_LIMIT_EXCEEDED` error. Already matches
+  `UsageChecker`/`UsageLimitExceededException` — no change needed.
+
+**Per-product V1 quotas (all now CLOSED):**
+
+| Product | Price | Allowance / billing cycle | Warning threshold |
+|---|---|---|---|
+| Mailchimp | $9.99/mo | `MAILCHIMP_MONTHLY_REQUEST_LIMIT=500` | 50 remaining |
+| Gmail | $9.99/mo | `GMAIL_MONTHLY_REQUEST_LIMIT=2000` | 200 remaining |
+| Lusha | $9.99/mo | `LUSHA_MONTHLY_REQUEST_LIMIT=1000` (aloApp executions; see below) | 100 remaining |
+| Meeting Knowledge Assistant | $14.99/mo | **OPEN** — not yet decided | — |
+| Bundle | $19.99/mo | activates all products; does **not** pool or inflate any product's quota | — |
+
+One business operation = 1 execution regardless of internal provider-call count (Mailchimp
+export/import/create-campaign/get-stats; Gmail list/get/search). Gmail's multi-account rule: one
+user action that fans out across several connected Gmail accounts still counts as **one**
+execution — never multiplied by account count. Never counted for Gmail: OAuth connect, OAuth
+callback, disconnect, Google access-token refresh, test connection (already how the 3 non-metered
+Gmail routes are built — no change needed there).
+
+**Lusha — architecturally closed, provider details pending discovery:** the aloApp execution
+allowance above is *not* the primary user-facing limit for Lusha — Lusha's own provider credits are
+a separate resource this must protect and inform the user about, independently of aloApp's own
+quota. Conceptual flow: `search_prospects` (free, no reveal-credit spend) → `get_reveal_quote`
+(estimates cost) → `reveal_contacts` (spends credits, requires explicit confirmation). Before any
+credit-spending call: surface `creditsAvailable`/`creditsRequired`/`creditsAfterExecution` and
+require `{confirmSpend: true, expectedCredits, maxCredits}` from the caller — no autonomous LLM
+spend, ever. If the provider's cost changes between quote and execution, block with
+`CREDIT_COST_CHANGED` (quoted vs. current) and require re-confirmation, never silently spend more.
+Insufficient provider credits block the operation independently of aloApp's own remaining
+allowance. Post-execution, report provider-credit data (`creditsConsumed`/`creditsRemaining`)
+alongside, not instead of, aloApp's own `usage` block. aloApp's 10%-warning threshold is **not**
+assumed to apply to Lusha's provider-credit balance — a provider-specific low-credit signal, if
+any, is derived once the real API is inspected, not invented now.
+
+**Before implementing any Lusha credit logic**, the real Lusha API must be inspected to confirm:
+whether balance is queryable, whether cost is quoted before reveal, whether cost is per-contact or
+per-field (email vs. phone), whether bulk reveal returns an expected cost, whether actual credits
+consumed are returned afterward, which search fields are free, and which operations spend credits.
+If pre-flight cost isn't directly exposed: stop and report what the API actually exposes, what can
+be calculated safely, what can't be guaranteed, and a recommended fallback — before writing any
+spend logic. Nothing about Lusha's provider-credit semantics is inferred or assumed in this plan.
+
+**Remaining open usage decisions** (do not invent values for these):
+1. Meeting Knowledge Assistant's monthly usage allowance.
+2. Exact real Lusha provider-credit API semantics (§16 above).
+3. Whether future plans/tiers get different per-product quotas.
+
+**Response envelope extension needed (not yet built):** `SaasSuccessResponse`/`SaasErrorResponse`
+(common-platform) have no field for Lusha's `providerUsage` block or the `CREDIT_COST_CHANGED`
+error's `quotedCredits`/`currentRequiredCredits` detail — additive extension needed whenever the
+Lusha vertical slice is built, not a redesign of the existing `usage`/`warnings`/`executionId`
+envelope Mailchimp and Gmail already use unchanged.

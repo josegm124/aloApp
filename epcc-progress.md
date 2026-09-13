@@ -753,3 +753,100 @@ No further feature was started, per instruction. F001/F002/F003 were not reopene
 approved, documented F002 exception (IntegrationMetadata generalization).
 
 ---
+
+## Session 11: USAGE & COMMERCIAL POLICY CLOSURE - 2026-09-13
+
+### Summary
+Planning-only session: recorded final, non-negotiable usage-policy decisions across the general
+usage model, billing-period semantics, per-product V1 quotas, and Lusha's separate provider-credit
+model. No production code was touched, per explicit instruction - this session's job was to update
+`EPCC_PLAN.md`/`epcc-features.json` and check the decisions against the actual `UsageChecker`
+implementation for contradictions, not to implement anything.
+
+### Decisions Recorded (final, not to be revisited absent a real provider/API limitation)
+- **General model**: usage limits are strictly per-product (no shared aloApp pool, bundle included);
+  a "request" means one user-initiated business execution, never one internal provider HTTP call.
+- **Billing period**: usage periods follow the user's billing cycle, not the calendar month; lazy
+  reset only (no cron/EventBridge sweep) - a new period key simply starts at zero.
+- **What counts**: only a successful billable execution consumes quota - explicitly not invalid
+  JWT/entitlement, malformed requests, missing configuration, aloApp login/refresh/logout, token
+  refresh, retries, or (for V1) provider failures in general.
+- **Warning/block**: unchanged from F003's original design - non-blocking warning at <=10%
+  remaining (no "already warned" state), hard block with a structured error at zero.
+- **Per-product V1 quotas, all CLOSED**: Mailchimp `MAILCHIMP_MONTHLY_REQUEST_LIMIT=500` ($9.99/mo,
+  warn@50); Gmail `GMAIL_MONTHLY_REQUEST_LIMIT=2000` ($9.99/mo, warn@200, and the multi-account
+  fan-out counts as one execution never multiplied by connected-account count); Lusha
+  `LUSHA_MONTHLY_REQUEST_LIMIT=1000` ($9.99/mo, warn@100 aloApp executions) - explicitly NOT the
+  primary Lusha limit (see below). Meeting Knowledge Assistant's allowance remains OPEN (price
+  stays $14.99/mo). Bundle ($19.99/mo) activates every product without pooling or inflating quotas.
+- **Lusha provider credits**: architecturally closed (search/preview free -> get_reveal_quote
+  estimates cost -> reveal_contacts spends credits), but the real Lusha API's credit semantics are
+  explicitly NOT yet discovered and must not be assumed. Mandatory, non-negotiable rule: no credit
+  spend without explicit `{confirmSpend: true, expectedCredits, maxCredits}`; a cost drift between
+  quote and execution blocks with `CREDIT_COST_CHANGED` rather than silently spending more;
+  insufficient provider credits block independently of aloApp's own remaining allowance.
+
+### Contradictions Found Against the Current UsageChecker Implementation
+Both are real, concrete, and left unfixed in this session per explicit instruction (planning-only
+step) - recorded as `deferred` entries in `epcc-features.json` and in `EPCC_PLAN.md` §10/§11:
+
+1. **Period key is calendar-month, not billing-cycle.** `UsageChecker.currentPeriod()`
+   (`common/common-platform/.../application/usage/UsageChecker.java`) computes
+   `YearMonth.now(clock).format("yyyy-MM")`. The closed policy requires a per-user
+   `periodStart`/`periodEnd` billing-cycle window instead. The lazy-reset *mechanism* itself (a new
+   period key starts at zero, no cron job) is already exactly right and needs no redesign - only
+   the period-key computation needs to change, and only once real subscription/billing-anchor-date
+   data exists (this repo has no Stripe/subscription integration yet, so there is nothing to key a
+   real billing cycle off of today).
+2. **Usage is incremented before success is known.** Every existing F003/F004 Lambda handler
+   (`MailchimpExportLambdaHandler`, `MailchimpImportLambdaHandler`, `ListEmailsLambdaHandler`,
+   `GetEmailLambdaHandler`, `SearchEmailsLambdaHandler`) calls
+   `usageChecker.checkAndIncrement(userId, PRODUCT)` *before* invoking its use case. A downstream
+   failure (missing secret/integration not configured, provider error, malformed post-parse data)
+   therefore still consumes a unit of quota, contradicting the closed "count only a successful
+   execution" rule. Entitlement-denied and pre-parse-body validation failures are unaffected (they
+   fail before the increment call ever runs). Fixing this needs `UsageChecker` split into a
+   read-only limit check plus a separate post-success increment, and every existing handler's call
+   order updated - a real but modest application-layer redesign; the underlying
+   `UsageCounterRepository`/DynamoDB atomic-counter storage layer does not need to change at all.
+
+### Whether the Current Generic Usage Model Supports These Decisions Without Redesign
+Mostly yes, with the two exceptions above. Already correct and needing no change: per-product
+independent counters, one-execution-per-business-action counting (not per internal HTTP call),
+warning threshold and non-blocking behavior, zero-remaining hard block, and Gmail's
+already-implemented rule that non-metered routes (connect/disconnect/list-accounts) never touch
+`UsageChecker` at all. Needs a genuine (if modest) future change: the period-key model (contradiction
+1) and the increment-timing (contradiction 2). Needs a genuine future *addition*, not a
+contradiction (nothing currently conflicts, because Lusha doesn't have a Lambda vertical slice
+yet): `SaasSuccessResponse`/`SaasErrorResponse` (`common-platform/response`) have no field today for
+Lusha's `providerUsage` block or a `CREDIT_COST_CHANGED` error's `quotedCredits`/
+`currentRequiredCredits` detail - additive extension needed whenever Lusha's vertical slice is
+built, not a redesign of the envelope Mailchimp/Gmail already use unchanged.
+
+### Files Changed
+`EPCC_PLAN.md` (new §11 "Usage & Commercial Policy — Closed (V1)"; two new contradiction bullets
+in §10; quota-closure notes added to §6/§7), `epcc-features.json` (new top-level `_usagePolicy`/
+`_usagePolicyClosedAt`; F003's `_mailchimpCommercialQuotaStatus` and F004's new
+`_gmailCommercialQuotaStatus` updated to CLOSED; the Mailchimp/Gmail `deferred` entries rewritten
+from "pending decision" to "decision closed, deployment configuration pending"; four new `deferred`
+entries added - Lusha's usage-policy closure, Meeting's open quota, and the two UsageChecker code
+contradictions), `epcc-progress.md` (this entry). No source files touched.
+
+### New Blockers Discovered
+None. The two contradictions are recorded as required future work, not blockers for anything
+currently built or in progress.
+
+### Remaining Open Usage Decisions
+1. Meeting Knowledge Assistant's monthly usage allowance.
+2. The real Lusha provider-credit API's exact semantics (balance query, pre-flight cost quoting,
+   per-contact vs. per-field cost, bulk-reveal cost, post-execution reporting, free vs.
+   credit-consuming operations) - must be discovered from the actual API before any credit-spending
+   code is written; nothing here was inferred or assumed.
+3. Whether future plans/tiers will carry different per-product quotas.
+
+### Next Session
+No feature implementation was started, per instruction. The two UsageChecker contradictions and
+the Lusha API-discovery task are available to pick up whenever usage/billing-cycle work or the
+Lusha vertical slice is scheduled.
+
+---
