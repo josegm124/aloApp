@@ -200,15 +200,27 @@ public class PlatformStack extends Stack {
     }
 
     private Table integrationsTable() {
-        // Provisioned now (F002), not yet granted to any Lambda - no product Lambda reads/writes
-        // it until F003+ actually needs integration metadata.
-        return Table.Builder.create(this, "IntegrationsTable")
-                .tableName("aloapp-integrations")
-                .partitionKey(Attribute.builder().name("userId").type(AttributeType.STRING).build())
-                .sortKey(Attribute.builder().name("provider").type(AttributeType.STRING).build())
-                .billingMode(BillingMode.PAY_PER_REQUEST)
-                .removalPolicy(RemovalPolicy.RETAIN)
-                .build();
+        // Partition userId, sort integrationId (F004 correction: was sort=provider, one record per
+        // provider - too narrow for a multi-account provider like Gmail). integrationId equals
+        // provider for single-account providers (Mailchimp, Lusha); a multi-account provider mints
+        // one integrationId per connected account. provider-index (GSI: partition userId, sort
+        // provider) supports listing every integration a user has for one provider either way.
+        Table table =
+                Table.Builder.create(this, "IntegrationsTable")
+                        .tableName("aloapp-integrations")
+                        .partitionKey(Attribute.builder().name("userId").type(AttributeType.STRING).build())
+                        .sortKey(Attribute.builder().name("integrationId").type(AttributeType.STRING).build())
+                        .billingMode(BillingMode.PAY_PER_REQUEST)
+                        .removalPolicy(RemovalPolicy.RETAIN)
+                        .build();
+        table.addGlobalSecondaryIndex(
+                GlobalSecondaryIndexProps.builder()
+                        .indexName("provider-index")
+                        .partitionKey(Attribute.builder().name("userId").type(AttributeType.STRING).build())
+                        .sortKey(Attribute.builder().name("provider").type(AttributeType.STRING).build())
+                        .projectionType(ProjectionType.ALL)
+                        .build());
+        return table;
     }
 
     private Table entitlementsTable() {

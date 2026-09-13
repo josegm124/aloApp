@@ -28,7 +28,7 @@ class SaasMailchimpSecretProviderTest {
     void resolvesTheCurrentUsersApiKeyThroughTheirIntegration() {
         UserId userId = UserId.generate();
         String secretRef = "aloapp/users/" + userId.value() + "/mailchimp";
-        integrations.save(new IntegrationMetadata(userId, "MAILCHIMP", secretRef, IntegrationStatus.ACTIVE));
+        integrations.save(new IntegrationMetadata(userId, "MAILCHIMP", "MAILCHIMP", null, secretRef, IntegrationStatus.ACTIVE));
         secrets.store(secretRef, "the-real-api-key-us21");
         CurrentMailchimpUser.set(userId.value());
 
@@ -48,7 +48,7 @@ class SaasMailchimpSecretProviderTest {
     @Test
     void disabledIntegrationIsTreatedAsNotConfigured() {
         UserId userId = UserId.generate();
-        integrations.save(new IntegrationMetadata(userId, "MAILCHIMP", "ref", IntegrationStatus.DISABLED));
+        integrations.save(new IntegrationMetadata(userId, "MAILCHIMP", "MAILCHIMP", null, "ref", IntegrationStatus.DISABLED));
         CurrentMailchimpUser.set(userId.value());
 
         assertThat(provider.isConfigured(MailchimpSecretName.MAILCHIMP_API_KEY)).isFalse();
@@ -61,7 +61,7 @@ class SaasMailchimpSecretProviderTest {
         UserId owner = UserId.generate();
         UserId intruder = UserId.generate();
         String secretRef = "aloapp/users/" + owner.value() + "/mailchimp";
-        integrations.save(new IntegrationMetadata(owner, "MAILCHIMP", secretRef, IntegrationStatus.ACTIVE));
+        integrations.save(new IntegrationMetadata(owner, "MAILCHIMP", "MAILCHIMP", null, secretRef, IntegrationStatus.ACTIVE));
         secrets.store(secretRef, "owners-api-key");
 
         CurrentMailchimpUser.set(intruder.value());
@@ -73,7 +73,7 @@ class SaasMailchimpSecretProviderTest {
     @Test
     void serverPrefixIsAlwaysReportedUnconfigured_derivedFromApiKeyInstead() {
         UserId userId = UserId.generate();
-        integrations.save(new IntegrationMetadata(userId, "MAILCHIMP", "ref", IntegrationStatus.ACTIVE));
+        integrations.save(new IntegrationMetadata(userId, "MAILCHIMP", "MAILCHIMP", null, "ref", IntegrationStatus.ACTIVE));
         CurrentMailchimpUser.set(userId.value());
 
         assertThat(provider.isConfigured(MailchimpSecretName.MAILCHIMP_SERVER_PREFIX)).isFalse();

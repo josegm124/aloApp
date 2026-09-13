@@ -3,6 +3,7 @@ package com.cead.platform.support;
 import com.cead.platform.domain.integration.IntegrationMetadata;
 import com.cead.platform.domain.integration.IntegrationMetadataRepository;
 import com.cead.platform.domain.user.UserId;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -14,16 +15,28 @@ public class InMemoryIntegrationMetadataRepository implements IntegrationMetadat
 
     @Override
     public IntegrationMetadata save(IntegrationMetadata metadata) {
-        byKey.put(key(metadata.userId(), metadata.provider()), metadata);
+        byKey.put(key(metadata.userId(), metadata.integrationId()), metadata);
         return metadata;
     }
 
     @Override
-    public Optional<IntegrationMetadata> find(UserId userId, String provider) {
-        return Optional.ofNullable(byKey.get(key(userId, provider)));
+    public Optional<IntegrationMetadata> find(UserId userId, String integrationId) {
+        return Optional.ofNullable(byKey.get(key(userId, integrationId)));
     }
 
-    private String key(UserId userId, String provider) {
-        return userId.value() + "#" + provider;
+    @Override
+    public List<IntegrationMetadata> listByProvider(UserId userId, String provider) {
+        return byKey.values().stream()
+                .filter(metadata -> metadata.userId().equals(userId) && metadata.provider().equals(provider))
+                .toList();
+    }
+
+    @Override
+    public void delete(UserId userId, String integrationId) {
+        byKey.remove(key(userId, integrationId));
+    }
+
+    private String key(UserId userId, String integrationId) {
+        return userId.value() + "#" + integrationId;
     }
 }
