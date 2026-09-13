@@ -23,27 +23,43 @@ class PlatformStackTest {
     }
 
     @Test
-    void createsExactlySixDynamoDbTablesOnDemandBilling() {
+    void createsExactlySevenDynamoDbTablesOnDemandBilling() {
         Template template = synthesize();
-        // Users, RefreshTokens, Integrations (F002) + Entitlements, Usage, Audit (F003).
-        template.resourceCountIs("AWS::DynamoDB::Table", 6);
+        // Users, RefreshTokens, Integrations (F002) + Entitlements, Usage, Audit (F003) +
+        // GmailOAuthState (F004).
+        template.resourceCountIs("AWS::DynamoDB::Table", 7);
         template.hasResourceProperties("AWS::DynamoDB::Table", Map.of("BillingMode", "PAY_PER_REQUEST"));
     }
 
     @Test
-    void createsSevenLambdaFunctions() {
+    void gmailOAuthStateTableHasNativeTtlConfigured() {
         Template template = synthesize();
-        // register, login, refresh, logout, authorizer (F002) + mailchimp export, import (F003).
-        template.resourceCountIs("AWS::Lambda::Function", 7);
+        template.hasResourceProperties(
+                "AWS::DynamoDB::Table",
+                Map.of(
+                        "TableName",
+                        "aloapp-gmail-oauth-state",
+                        "TimeToLiveSpecification",
+                        Map.of("AttributeName", "expiresAtEpochSecond", "Enabled", true)));
     }
 
     @Test
-    void allFourAuthRoutesRemainPublic() {
+    void createsFourteenLambdaFunctions() {
         Template template = synthesize();
+        // register, login, refresh, logout, authorizer (F002) + mailchimp export, import (F003) +
+        // 7 gmail functions (F004): accounts, messages, message-by-id, search, connect,
+        // disconnect, oauth-callback.
+        template.resourceCountIs("AWS::Lambda::Function", 14);
+    }
+
+    @Test
+    void fiveRoutesRemainPublic() {
+        Template template = synthesize();
+        // The 4 auth routes (F002) + gmail/oauth/callback, deliberately public (F004 §6).
         var noneMethods =
                 template.findResources(
                         "AWS::ApiGateway::Method", Map.of("Properties", Map.of("AuthorizationType", "NONE")));
-        assertThat(noneMethods).hasSize(4);
+        assertThat(noneMethods).hasSize(5);
     }
 
     /**
@@ -60,7 +76,7 @@ class PlatformStackTest {
     }
 
     @Test
-    void bothMailchimpMethodsReferenceTheAuthorizerAndRequireCustomAuth() {
+    void allProtectedMailchimpAndGmailMethodsReferenceTheAuthorizerAndRequireCustomAuth() {
         Template template = synthesize();
         var customAuthMethods =
                 template.findResources(
@@ -68,13 +84,18 @@ class PlatformStackTest {
                         Map.of(
                                 "Properties",
                                 Map.of("AuthorizationType", "CUSTOM", "AuthorizerId", Match.anyValue())));
-        assertThat(customAuthMethods).hasSize(2);
+        // Mailchimp: export, import (F003). Gmail: accounts (GET), connect (POST), disconnect
+        // (DELETE), messages (GET), message-by-id (GET), search (GET) (F004) - oauth/callback is
+        // deliberately excluded, see fiveRoutesRemainPublic.
+        assertThat(customAuthMethods).hasSize(8);
     }
 
     @Test
-    void createsExactlyOneSecret() {
+    void createsExactlyTwoSecrets() {
         Template template = synthesize();
-        template.resourceCountIs("AWS::SecretsManager::Secret", 1);
+        // jwt-signing-key (F002) + google-oauth-client (F004) - both CDK-provisioned placeholders,
+        // real values set post-deploy.
+        template.resourceCountIs("AWS::SecretsManager::Secret", 2);
     }
 
     /**

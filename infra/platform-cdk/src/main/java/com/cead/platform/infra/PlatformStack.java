@@ -28,15 +28,17 @@ import software.amazon.awscdk.services.secretsmanager.Secret;
 import software.constructs.Construct;
 
 /**
- * F002's Minimal AWS Control Plane, plus F003's first protected vertical slice (Mailchimp).
+ * F002's Minimal AWS Control Plane, plus F003's first protected vertical slice (Mailchimp) and
+ * F004's Gmail vertical slice.
  *
- * <p><b>Authorizer attachment, completed here.</b> F002 created and IAM-permissioned the
+ * <p><b>Authorizer attachment, completed in F003.</b> F002 created and IAM-permissioned the
  * {@code JwtLambdaAuthorizerHandler} Lambda function but could not create the CDK
  * {@code TokenAuthorizer}/{@code AWS::ApiGateway::Authorizer} construct - it hard-fails synthesis
  * unless attached to at least one Method, and F002 had no protected route. F003's two Mailchimp
- * Methods are that first protected route: the {@code TokenAuthorizer} is created here, backed by
- * the same F002 handler, cache TTL=0, and attached to those two Methods only. The four auth
- * routes remain public, unchanged.
+ * Methods were that first protected route; F004 attaches the same Authorizer to six of Gmail's
+ * seven routes - {@code /gmail/oauth/callback} stays public (F004 §6): Google's redirect cannot
+ * carry a Bearer token, so it relies on {@code GmailOAuthCallbackLambdaHandler}'s own single-use
+ * {@code state} check instead of the Authorizer.
  */
 public class PlatformStack extends Stack {
 
@@ -48,6 +50,8 @@ public class PlatformStack extends Stack {
             System.getProperty(
                     "mailchimp.lambda.jar",
                     "../../services/mailchimp-service/target/mailchimp-service-1.0.0-aws.jar");
+    private static final String GMAIL_LAMBDA_JAR_PATH =
+            System.getProperty("gmail.lambda.jar", "../../services/gmail-service/target/gmail-service-1.0.0-aws.jar");
 
     public PlatformStack(final Construct scope, final String id) {
         this(scope, id, null);
@@ -62,6 +66,7 @@ public class PlatformStack extends Stack {
         Table entitlementsTable = entitlementsTable();
         Table usageTable = usageTable();
         Table auditTable = auditTable();
+        Table gmailOAuthStateTable = gmailOAuthStateTable();
 
         // Placeholder value only - the real 256-bit base64 key must be set post-deploy via
         // `aws secretsmanager put-secret-value` (D confirmed: AWS-managed KMS key, no CMK; this
@@ -73,6 +78,21 @@ public class PlatformStack extends Stack {
                                 "F001/F002 access-token signing key (base64, >=256 bits). Placeholder value at"
                                         + " creation - set the real value with `aws secretsmanager put-secret-value`"
                                         + " before relying on this stack.")
+                        .build();
+
+        // F004: the Google Cloud OAuth client's own id/secret - platform-wide (one per aloApp
+        // deployment, not per-user), same "CDK-provisioned placeholder, real value set post-deploy"
+        // pattern as jwtSigningKeySecret above. See F004 completion report for why this needed no
+        // new architecture decision: F002 already established the precedent for a platform-wide
+        // secret in Secrets Manager.
+        Secret googleOAuthClientSecret =
+                Secret.Builder.create(this, "GoogleOAuthClientSecret")
+                        .secretName("aloapp/platform/google-oauth-client")
+                        .description(
+                                "Google Cloud OAuth client id/secret for the Gmail connect flow (JSON:"
+                                        + " {clientId, clientSecret}). Placeholder value at creation - set the real"
+                                        + " value with `aws secretsmanager put-secret-value` before relying on this"
+                                        + " stack.")
                         .build();
 
         Map<String, String> commonEnv = new HashMap<>();
@@ -143,6 +163,89 @@ public class PlatformStack extends Stack {
             fn.addToRolePolicy(readUserSecrets);
         }
 
+        // F004: Gmail Lambdas. Same rule as Mailchimp's - no JWT parsing here, the Authorizer
+        // already resolved userId (except the callback, deliberately unauthenticated - see below).
+        Map<String, String> gmailEnv = new HashMap<>();
+        gmailEnv.put("APP_PLATFORM_AWS_REGION", getRegion());
+        gmailEnv.put("APP_PLATFORM_AWS_INTEGRATIONS_TABLE_NAME", integrationsTable.getTableName());
+        gmailEnv.put("APP_PLATFORM_AWS_CATALOG_ENTITLEMENTS_TABLE_NAME", entitlementsTable.getTableName());
+        gmailEnv.put("APP_PLATFORM_AWS_CATALOG_USAGE_TABLE_NAME", usageTable.getTableName());
+        gmailEnv.put("APP_PLATFORM_AWS_CATALOG_AUDIT_TABLE_NAME", auditTable.getTableName());
+        gmailEnv.put("APP_GMAIL_AWS_OAUTH_STATE_TABLE_NAME", gmailOAuthStateTable.getTableName());
+        gmailEnv.put("APP_GMAIL_AWS_GOOGLE_OAUTH_CLIENT_SECRET_REF", googleOAuthClientSecret.getSecretName());
+        // Built from restApiId + a fixed stage name rather than api.urlForPath()/api.url: those
+        // resolve through the API's Deployment/Stage, which depends on every Method (including the
+        // Gmail ones backed by these same Lambdas) - using either here as a Lambda environment
+        // value creates a genuine circular dependency (confirmed via a real synthesis failure:
+        // "Template is undeployable, these resources have a dependency cycle"). RestApi's default
+        // stage name is "prod" and nothing in this stack overrides it.
+        gmailEnv.put(
+                "APP_GMAIL_AWS_REDIRECT_URI",
+                "https://" + api.getRestApiId() + ".execute-api." + getRegion() + ".amazonaws.com/prod/gmail/oauth/callback");
+        // GMAIL_MONTHLY_REQUEST_LIMIT is deliberately NOT set here, for the same reason as
+        // Mailchimp's: the real number is an unresolved product/commercial decision (see F004
+        // completion report). EnvUsageLimitProvider fails fast rather than inventing one.
+
+        Function gmailAccountsFn = gmailLambda("GmailAccountsFunction", "ListConnectedAccountsLambdaHandler", gmailEnv, 30);
+        Function gmailMessagesFn = gmailLambda("GmailMessagesFunction", "ListEmailsLambdaHandler", gmailEnv, 60);
+        Function gmailMessageByIdFn = gmailLambda("GmailMessageByIdFunction", "GetEmailLambdaHandler", gmailEnv, 60);
+        Function gmailSearchFn = gmailLambda("GmailSearchFunction", "SearchEmailsLambdaHandler", gmailEnv, 60);
+        Function gmailConnectFn = gmailLambda("GmailConnectFunction", "ConnectGmailAccountLambdaHandler", gmailEnv, 30);
+        Function gmailDisconnectFn = gmailLambda("GmailDisconnectFunction", "DisconnectGmailAccountLambdaHandler", gmailEnv, 30);
+        Function gmailCallbackFn = gmailLambda("GmailCallbackFunction", "GmailOAuthCallbackLambdaHandler", gmailEnv, 60);
+
+        // Per-user Gmail OAuth secrets (aloapp/users/*/gmail/*) need write/create/delete actions
+        // Mailchimp's read-only readUserSecrets statement never needed.
+        PolicyStatement writeUserGmailSecrets =
+                PolicyStatement.Builder.create()
+                        .effect(Effect.ALLOW)
+                        .actions(List.of("secretsmanager:PutSecretValue", "secretsmanager:CreateSecret"))
+                        .resources(List.of("arn:aws:secretsmanager:" + getRegion() + ":" + getAccount() + ":secret:aloapp/users/*"))
+                        .build();
+        PolicyStatement deleteUserGmailSecrets =
+                PolicyStatement.Builder.create()
+                        .effect(Effect.ALLOW)
+                        .actions(List.of("secretsmanager:DeleteSecret"))
+                        .resources(List.of("arn:aws:secretsmanager:" + getRegion() + ":" + getAccount() + ":secret:aloapp/users/*"))
+                        .build();
+
+        // Read-only account management: no Gmail Data API call, no secret access at all.
+        integrationsTable.grantReadData(gmailAccountsFn);
+        entitlementsTable.grantReadData(gmailAccountsFn);
+        auditTable.grantWriteData(gmailAccountsFn);
+
+        // Business/read routes: usage-metered, transparently refresh Google tokens.
+        for (Function fn : new Function[] {gmailMessagesFn, gmailMessageByIdFn, gmailSearchFn}) {
+            integrationsTable.grantReadData(fn);
+            entitlementsTable.grantReadData(fn);
+            usageTable.grantReadWriteData(fn); // increments its own counter
+            auditTable.grantWriteData(fn);
+            fn.addToRolePolicy(readUserSecrets); // retrieve the current tokens
+            fn.addToRolePolicy(writeUserGmailSecrets); // persist a refreshed access token
+            googleOAuthClientSecret.grantRead(fn); // needed to refresh through Google
+        }
+
+        // Connect start: mints a state, never touches IntegrationsTable or a user's Gmail secret.
+        entitlementsTable.grantReadData(gmailConnectFn);
+        auditTable.grantWriteData(gmailConnectFn);
+        gmailOAuthStateTable.grantWriteData(gmailConnectFn);
+        googleOAuthClientSecret.grantRead(gmailConnectFn);
+
+        // Disconnect: deletes exactly one integration record and its secret.
+        integrationsTable.grantReadWriteData(gmailDisconnectFn);
+        entitlementsTable.grantReadData(gmailDisconnectFn);
+        auditTable.grantWriteData(gmailDisconnectFn);
+        gmailDisconnectFn.addToRolePolicy(deleteUserGmailSecrets);
+
+        // Callback: the one public Gmail route - consumes a state, writes the new integration and
+        // its secret. No entitlement/usage check (see F004 completion report: connecting an
+        // account is not itself a metered Gmail API call).
+        integrationsTable.grantWriteData(gmailCallbackFn);
+        auditTable.grantWriteData(gmailCallbackFn);
+        gmailOAuthStateTable.grantReadWriteData(gmailCallbackFn);
+        gmailCallbackFn.addToRolePolicy(writeUserGmailSecrets);
+        googleOAuthClientSecret.grantRead(gmailCallbackFn);
+
         TokenAuthorizer jwtAuthorizer =
                 TokenAuthorizer.Builder.create(this, "JwtAuthorizer")
                         .handler(authorizerFn)
@@ -157,6 +260,23 @@ public class PlatformStack extends Stack {
         Resource mailchimp = api.getRoot().addResource("mailchimp");
         mailchimp.addResource("export").addMethod("POST", new LambdaIntegration(mailchimpExportFn), protectedRoute);
         mailchimp.addResource("import").addMethod("POST", new LambdaIntegration(mailchimpImportFn), protectedRoute);
+
+        Resource gmail = api.getRoot().addResource("gmail");
+        Resource gmailAccounts = gmail.addResource("accounts");
+        gmailAccounts.addMethod("GET", new LambdaIntegration(gmailAccountsFn), protectedRoute);
+        gmailAccounts.addResource("connect").addMethod("POST", new LambdaIntegration(gmailConnectFn), protectedRoute);
+        gmailAccounts
+                .addResource("{accountId}")
+                .addMethod("DELETE", new LambdaIntegration(gmailDisconnectFn), protectedRoute);
+
+        Resource gmailMessages = gmail.addResource("messages");
+        gmailMessages.addMethod("GET", new LambdaIntegration(gmailMessagesFn), protectedRoute);
+        gmailMessages.addResource("{messageId}").addMethod("GET", new LambdaIntegration(gmailMessageByIdFn), protectedRoute);
+
+        gmail.addResource("search").addMethod("GET", new LambdaIntegration(gmailSearchFn), protectedRoute);
+
+        // Deliberately public - see this class's javadoc and F004 §6.
+        gmail.addResource("oauth").addResource("callback").addMethod("GET", new LambdaIntegration(gmailCallbackFn));
     }
 
     private Table usersTable() {
@@ -260,6 +380,19 @@ public class PlatformStack extends Stack {
                 .build();
     }
 
+    private Table gmailOAuthStateTable() {
+        // Partition state only - one short-lived row per in-flight Gmail connect attempt. Native
+        // DynamoDB TTL on expiresAtEpochSecond is best-effort cleanup; DynamoDbOAuthStateRepository
+        // also re-checks expiry on every consume regardless (TTL deletion can lag).
+        return Table.Builder.create(this, "GmailOAuthStateTable")
+                .tableName("aloapp-gmail-oauth-state")
+                .partitionKey(Attribute.builder().name("state").type(AttributeType.STRING).build())
+                .billingMode(BillingMode.PAY_PER_REQUEST)
+                .timeToLiveAttribute("expiresAtEpochSecond")
+                .removalPolicy(RemovalPolicy.RETAIN)
+                .build();
+    }
+
     private Function authLambda(String id, String handlerSimpleClassName, Map<String, String> env) {
         return Function.Builder.create(this, id)
                 .runtime(Runtime.JAVA_17)
@@ -280,6 +413,17 @@ public class PlatformStack extends Stack {
                 // Higher than the auth Lambdas': a Mailchimp export can call the provider several
                 // times (campaigns, reports, recipient activity) before returning.
                 .timeout(Duration.seconds(60))
+                .environment(env)
+                .build();
+    }
+
+    private Function gmailLambda(String id, String handlerSimpleClassName, Map<String, String> env, int timeoutSeconds) {
+        return Function.Builder.create(this, id)
+                .runtime(Runtime.JAVA_17)
+                .handler("com.cead.gmail.lambda." + handlerSimpleClassName + "::handleRequest")
+                .code(Code.fromAsset(GMAIL_LAMBDA_JAR_PATH))
+                .memorySize(512)
+                .timeout(Duration.seconds(timeoutSeconds))
                 .environment(env)
                 .build();
     }

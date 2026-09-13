@@ -1,4 +1,4 @@
-package com.cead.prospect.saas;
+package com.cead.platform.infrastructure.env;
 
 import com.cead.platform.domain.usage.UsageLimitProvider;
 import java.util.Locale;
@@ -7,9 +7,12 @@ import org.springframework.stereotype.Component;
 
 /**
  * Reads the configured monthly request limit from an environment variable named
- * {@code <PRODUCT>_MONTHLY_REQUEST_LIMIT} (e.g. {@code MAILCHIMP_MONTHLY_REQUEST_LIMIT}). Fails
- * fast if unset - the real business number is an unresolved product/commercial decision (flagged,
- * not hardcoded - see F003 completion report), so this class must never invent a default.
+ * {@code <PRODUCT>_MONTHLY_REQUEST_LIMIT} (e.g. {@code MAILCHIMP_MONTHLY_REQUEST_LIMIT},
+ * {@code GMAIL_MONTHLY_REQUEST_LIMIT}). Fails fast if unset - the real business number is an
+ * unresolved product/commercial decision per product (flagged, not hardcoded), so this class must
+ * never invent a default. Product-agnostic by construction; relocated here from
+ * {@code mailchimp-service} (F004) so Gmail can reuse it without a cross-product dependency - see
+ * epcc-progress.md's F004 session for the full account of this move.
  */
 @Component
 @Profile("saas")

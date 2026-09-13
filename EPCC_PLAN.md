@@ -339,7 +339,7 @@ decision made in F002 (§5): the `TokenAuthorizer` construct did not exist befor
 **Total: 21.5h** (was 18h — +3.5h for the Authorizer-attachment work deferred here from F002: tasks
 1, 10, and 14).
 
-## 7. F004 — Gmail SaaS Rebuild (renumbered from v1's F003)
+## 7. F004 — Gmail SaaS Rebuild (renumbered from v1's F003) — ✅ IMPLEMENTED
 
 Content unchanged from v1's design (per D7: rebuild in Java, real per-user/per-connected-account
 OAuth, read-only V1) — only the dependency and one task changed:
@@ -351,6 +351,23 @@ OAuth, read-only V1) — only the dependency and one task changed:
 
 Full task list unchanged otherwise — see v1 content in git history, §4b. **Total: 15h** (14h + 1h
 for the profile split).
+
+**Implementation note (2026-09-13):** see `epcc-progress.md`'s F004 session for the full report.
+Two corrections against this section, both documented rather than silently made:
+
+1. **The "LOCAL/SAAS profile split" line above turned out wrong once F004 was actually specified in
+   detail.** The concrete implementation request explicitly established Gmail has no local mode at
+   all — unlike Mailchimp/Lusha, it never had a working local Node/Java path before this feature —
+   so `gmail-mcp` was built SaaS-only, no `ALOAPP_MODE` split. `mcp/email-mcp` (Python) remains the
+   separate local/personal tool this plan always intended to keep alongside it.
+2. **A genuine F002 frozen-model incompatibility was found and fixed before Gmail-specific work
+   began**: F002's `IntegrationMetadataRepository` was hard-keyed one record per (userId,
+   provider) — too narrow for Gmail's multi-account requirement. Generalized to (userId,
+   integrationId) with `provider` as a separate queryable field (a new `provider-index` GSI) —
+   approved exception to the freeze, not a new architecture. Mailchimp's own call site is
+   unchanged. See the dedicated refactor commit and `epcc-progress.md`.
+
+Both are also recorded in `epcc-features.json`'s F004 entry (`_deviation` fields).
 
 ## 8. Architecture Decisions — Closed (v3)
 

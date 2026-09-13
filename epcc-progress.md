@@ -536,3 +536,220 @@ F004 (Gmail SaaS Rebuild) may begin safely - explicitly not started in this sess
 instruction.
 
 ---
+
+## Session 10: F004 (Gmail SaaS Rebuild) - 2026-09-13
+
+### Summary
+Implemented Gmail as a real multi-user aloApp SaaS product in Java, following F003's reference
+pattern exactly: MCP -> HTTPS -> API Gateway -> existing TokenAuthorizer -> userId -> Gmail Lambda
+-> entitlement check -> usage check -> IntegrationMetadataRepository -> Secrets Manager -> Google
+OAuth credentials -> Gmail API -> structured response -> executionId -> audit. Read-only V1: list,
+get, search - no send/reply/forward/delete/label mutation. The old Python `mcp/email-mcp` was used
+strictly as read-only reference material (header decoding, HTML-body extraction, query-building
+logic) - the new stack has no runtime or compile-time dependency on it.
+
+### Approved Architecture Exception: IntegrationMetadata Generalization
+Before any Gmail-specific code was written, F002's `IntegrationMetadataRepository` was found to be
+hard-keyed one record per `(userId, provider)` - incompatible with Gmail's multi-account
+requirement. Flagged as a STOP condition and put to the user rather than resolved silently; the
+user approved a specific target model (Option 2 of 3 offered): partition `userId` / sort
+`integrationId`, with `provider` kept as a separate, queryable field via a new `provider-index`
+GSI. `IntegrationMetadata`/`IntegrationMetadataRepository`/`IntegrationItem`/
+`DynamoDbIntegrationMetadataRepository` were updated; `SaasMailchimpSecretProvider`'s call site
+needed no change (single-account providers use `integrationId == provider` by convention). CDK's
+`IntegrationsTable` sort key changed from `provider` to `integrationId` plus the new GSI - safe
+because no live table has ever been deployed (F003's live-AWS verification is still pending, so
+there was no data to migrate). Committed separately from the rest of F004, with its own full
+reactor regression, before Gmail-specific work began. New DynamoDB Local IT coverage: multi-account
+storage, per-provider listing, cross-user isolation, independent deletion.
+
+### Files Changed
+- **Refactor (own commit)**: `common/common-platform`'s `domain/integration/*`,
+  `infrastructure/aws/{IntegrationItem,DynamoDbIntegrationMetadataRepository}.java`,
+  `infra/platform-cdk`'s `PlatformStack.java` (IntegrationsTable key schema + GSI), plus the two
+  existing call sites this touched (`SaasMailchimpSecretProviderTest`,
+  `DynamoDbIntegrationMetadataRepositoryIT`).
+- **`common/common-gmail` (new module)**: `domain/` (ConnectedGmailAccount, EmailSummary,
+  EmailMessage, Attachment, GoogleOAuthTokens, GmailIntegrationId, and 6 Gmail-specific domain
+  exceptions mapping to the required error codes); `application/` (7 use cases, GmailAccountResolver,
+  GmailAccessTokenResolver, GmailQueryBuilder, MultiAccountEmailSearch, GoogleOAuthTokensCodec);
+  `application/port/` (GmailClient, GoogleOAuthConnectFlow, OAuthStateRepository);
+  `infrastructure/google/` (GoogleGmailClient, GoogleOAuthConnectFlowImpl, HtmlTextExtractor,
+  GoogleOAuthClientCredentials) using Google's official `google-api-client`/`google-oauth-client`/
+  `google-api-services-gmail` libraries; `infrastructure/aws/` (OAuthStateItem,
+  DynamoDbOAuthStateRepository); `config/GmailAwsProperties`.
+- **`services/gmail-service` (new module)**: `GmailServiceApplication`, `GmailLambdaContext` (narrow
+  component-scan bootstrap mirroring `MailchimpLambdaContext`), `GmailAuthorizerContext`,
+  `GmailLambdaJson`, `GmailLambdaResponses`, `GmailLambdaRequests`, `MalformedRequestException`,
+  2 response DTOs, and 7 Lambda handlers (ListConnectedAccounts, ListEmails, GetEmail, SearchEmails,
+  ConnectGmailAccount, DisconnectGmailAccount, GmailOAuthCallback).
+- **`common-platform` relocation**: `EnvUsageLimitProvider` moved from
+  `mailchimp-service/.../saas` to `common-platform/infrastructure/env` (it was already 100%
+  product-agnostic; reusing it for Gmail without duplicating it required moving it out of a
+  product-specific module - `MailchimpLambdaContext`'s and the new `GmailLambdaContext`'s
+  `@ComponentScan` both updated to include the new package).
+- **`infra/platform-cdk`**: `GoogleOAuthClientSecret` (platform-wide, CDK-provisioned placeholder,
+  same pattern as the JWT signing key), `GmailOAuthStateTable` (native DynamoDB TTL), 7 Gmail
+  Lambda functions, 7 new API Gateway routes (6 protected, 1 deliberately public), least-privilege
+  IAM grants split by what each Lambda group actually touches.
+- **`mcp/gmail-mcp` (new)**: `package.json`, `index.js` (6 tools), `README.md`.
+
+### Multi-Account Persistence Model
+`IntegrationMetadata(userId, integrationId, provider, accountIdentifier, secretRef, status)`.
+Single-account providers (Mailchimp, Lusha): `integrationId == provider`. Gmail:
+`integrationId = "GMAIL#" + normalizedEmail` (lowercased/trimmed before use, so two connect
+attempts for `"A@Example.com"` and `"a@example.com"` always resolve to the same record - tested).
+`listByProvider(userId, "GMAIL")` returns every connected Gmail account via the `provider-index`
+GSI; `find`/`delete` target one exact `integrationId`.
+
+### OAuth Connect/Callback Model
+`ConnectGmailAccountUseCase` mints a fresh, single-use, cryptographically random `state` (32 random
+bytes, base64url), persists `(state -> userId, 10-minute expiry)` in a new DynamoDB table, and
+returns Google's authorization URL with that state embedded. `CompleteGmailOAuthUseCase` (behind
+the one deliberately public route) consumes the state exactly once (atomic delete-and-return),
+exchanges the authorization code for tokens, discovers the connected email via Gmail's own
+`getProfile` call (no extra OAuth scope needed for that), and persists metadata + secret. A
+replayed callback fails with `InvalidOAuthStateException` (tested). This ties the flow to F001's
+authenticated session without changing F001's auth contract at all - the connect-start route is
+behind the Authorizer like any other protected route; only the callback is public, by necessity
+(Google's redirect cannot carry a Bearer token).
+
+### Secrets Manager Model
+Per-user Gmail OAuth material is stored at `aloapp/users/{userId}/gmail/{normalizedEmail}` as a
+small JSON blob (`accessToken`, `refreshToken`, `accessTokenExpiresAt` as epoch millis - Gson, no
+custom `Instant` adapter needed). The platform-wide Google OAuth client id/secret lives at
+`aloapp/platform/google-oauth-client`, provisioned by CDK as a placeholder (real value set
+post-deploy), exactly mirroring F002's JWT-signing-key pattern - confirmed this needed no new
+architecture decision before writing any code.
+
+### Google Token-Refresh Behavior
+`GmailAccessTokenResolver`: load the integration, load its secret, check `accessTokenExpiresAt`
+against the clock; if still valid, return the access token as-is; if expired, call
+`GoogleOAuthConnectFlow.refresh(refreshToken)` and persist the refreshed material back to the same
+`secretRef` before returning. A rejected refresh (revoked/invalid) surfaces as
+`GmailReauthorizationRequiredException` -> `GMAIL_REAUTHORIZATION_REQUIRED` in the response
+envelope - never a raw Google error. Verified with a fake OAuth flow double (valid-token reuse,
+expired-token refresh-and-persist, rejected-refresh propagation) and, at the handler level, that a
+denied refresh produces the correct structured error.
+
+### Protected Routes
+`GET /gmail/accounts`, `GET /gmail/messages`, `GET /gmail/messages/{messageId}`,
+`GET /gmail/search`, `POST /gmail/accounts/connect`, `DELETE /gmail/accounts/{accountId}` - all
+behind the existing TokenAuthorizer (cache TTL=0, unchanged). `GET /gmail/oauth/callback` is the
+one deliberate exception (see OAuth model above). `accountId` in the DELETE route is the connected
+email address itself, not the internal `integrationId`.
+
+### Entitlement + Usage Integration
+`EntitlementChecker.requireAccess(userId, "GMAIL")` gates all 6 authenticated routes, fail-closed
+(reused unchanged from F003). `UsageChecker`/`EnvUsageLimitProvider` (product `"GMAIL"`) meter only
+`list_emails`/`get_email`/`search_emails` - the three routes that actually call the Gmail Data API;
+`list_connected_accounts`/`connect`/`disconnect` are entitlement-gated but not usage-metered, since
+none of them call Gmail's API (documented design decision, not a silent scope choice).
+`GMAIL_MONTHLY_REQUEST_LIMIT` is deliberately never set, same fail-fast policy as Mailchimp's
+`MAILCHIMP_MONTHLY_REQUEST_LIMIT` - no second usage implementation was created; `EnvUsageLimitProvider`
+was relocated to common-platform specifically so both products could share the one class.
+
+### Gmail API Functionality
+`GoogleGmailClient` (Google's official `google-api-services-gmail` client, verified against the
+actual jars via `javap` before writing any call site - the same discipline that caught a Google
+OAuth client API mistake before it became a bug): `listEmails` (query + limit, metadata-only
+per-message fetch), `getEmail` (full format: body, labels, attachment metadata), `fetchProfileEmail`
+(used once, during OAuth connect). Body extraction prefers `text/plain` parts, falls back to a
+dependency-free `HtmlTextExtractor` for `text/html`-only messages; header decoding and recipient
+parsing use `jakarta.mail`'s `MimeUtility`/`InternetAddress` (RFC 2047/2822) rather than a hand-rolled
+decoder. `GmailQueryBuilder` is a `java.time`-based port of the Python reference's structured-filter
+query builder (date range, sender/recipient/subject, keywords, unread), not a mechanical line-for-
+line translation. Multi-account list/search fan out across every connected account, merge, sort
+newest-first, and capture one account's failure (revoked/permission-denied/unavailable) as a
+per-account error without blocking the others' results - a deliberate, tested port of the Python
+reference's same behavior.
+
+### Audit/Privacy Behavior
+Every handler writes exactly one `AuditRecord` (userId, executionId, product="GMAIL", action,
+success, timestamp) via F003's unchanged `AuditRepository`, in a `finally` block covering both
+success and failure. Verified nothing sensitive ever reaches it: a test asserts the audit trail
+does not contain a real email body even though the same call's HTTP response does (the response is
+supposed to carry it - F004 §12 says retrieve-and-return-on-demand is correct; only DynamoDB
+persistence of body content is forbidden, and nothing here does that). No Google access/refresh
+token, and no email content, appears in any audit record by construction (the record's fields don't
+have room for them).
+
+### MCP Architecture
+`mcp/gmail-mcp`: 6 tools (`list_connected_accounts`, `connect_gmail_account`,
+`disconnect_gmail_account`, `list_emails`, `get_email`, `search_emails`), all calling the deployed
+aloApp HTTPS API with a Bearer access token. SaaS-only by design - see EPCC_PLAN.md §7's
+implementation note for why this differs from the original plan's "LOCAL/SAAS split from day one."
+No GNOME Keyring, no direct Gmail API call, no local process spawn, no localhost dependency -
+confirmed both by construction (grepped the file) and by live smoke tests (fails fast with a clear
+message when `ALOAPP_API_BASE_URL`/`ALOAPP_ACCESS_TOKEN` are unset; starts and shuts down cleanly
+with them set). `mcp/email-mcp` (Python) is untouched and explicitly documented as the separate
+local/personal tool.
+
+### IAM / OAuth Scopes
+Google OAuth scope: `https://www.googleapis.com/auth/gmail.readonly` only - the minimum for
+read-only V1, matching the Python reference's own scope choice; nothing here requests more.
+IAM grants are split by what each Lambda group actually does rather than granted uniformly: the
+three business/read Lambdas get DynamoDB read on Integrations/Entitlements, read+write on Usage,
+write on Audit, and both read (retrieve) and write (persist a refresh) on the per-user Gmail secret
+pattern plus read on the platform Google-client secret; `list_connected_accounts` gets read-only
+DynamoDB access and no Secrets Manager access at all; `connect` only touches the OAuth-state table
+and the platform secret; `disconnect` gets DynamoDB read+write on Integrations and a delete-only
+secret policy; the callback gets DynamoDB write on Integrations, read+write on OAuth state, and a
+create+put (never delete) secret policy. `noIamPolicyStatementUsesABareWildcardResource` (F003's
+existing CDK test) still passes unchanged - confirms this holds for the new statements too.
+
+### Tests/Build Results
+`common-gmail`: 41 unit tests (GmailAccountResolver, GmailAccessTokenResolver, all 7 use cases,
+GmailQueryBuilder, GmailIntegrationId normalization) + 3 DynamoDB Local IT for the new OAuth-state
+table (verified manually via the Testcontainers/Docker-29.x workaround, then reverted to the
+portable Testcontainers-based source before committing). `gmail-service`: 17 tests, including the
+real-bootstrap `GmailLambdaContextTest` and per-handler entitlement/usage/audit/privacy assertions.
+`common-platform`: 31 (unchanged behavior, `EnvUsageLimitProviderTest` now lives here).
+`mailchimp-service`: 28 (unchanged behavior after the relocation). `platform-cdk`: 9 (7 tables, 14
+Lambda functions, 5 public vs 8 CUSTOM-auth routes, 2 secrets, OAuth-state table TTL, no bare IAM
+wildcard). Full reactor regression (`mvn test -fae`) clean except the pre-existing, unrelated
+`common-knowledge` JDK17-vs-21 failure - confirmed via the Reactor Summary, matching every prior
+run this project.
+
+### Deviations From the Approved Plan
+1. **IntegrationMetadata generalization** - an approved exception to the F002 freeze, not a new
+   architecture; see above and the dedicated refactor commit.
+2. **`EnvUsageLimitProvider` relocated** from `mailchimp-service` to `common-platform` - it was
+   already fully product-agnostic; this was the only way to reuse it for Gmail without either a
+   cross-product dependency (forbidden by this repo's isolation rule) or a duplicate copy
+   (forbidden by "do not create a second usage implementation").
+3. **`gmail-mcp` has no LOCAL/SAAS split** - the original plan (written before F004's detailed
+   spec) assumed one; the actual implementation request explicitly established Gmail has no local
+   mode at all. Documented in `epcc-features.json`/`EPCC_PLAN.md` as a plan correction.
+4. Two real bugs were hit and fixed during implementation, not deviations from the plan but worth
+   recording: (a) marking the 7 Lambda handler classes `@Component` caused
+   `GmailLambdaContext.get()` to recurse into itself during Spring's own bean-scanning (fixed by
+   making them plain classes, matching F003's Mailchimp handlers' existing shape); (b) computing
+   the OAuth redirect URI via `api.urlForPath()`/`api.url` created a genuine CDK circular
+   dependency (a Gmail Lambda's environment variable would depend on the API's deployment/stage,
+   which depends on every Method backed by that same Lambda) - fixed by building the URL from
+   `restApiId` + a fixed, documented stage name instead.
+5. Entitlement/usage-metering scope for the 6 protected routes was not fully dictated by the
+   request and required a judgment call: entitlement gates all 6, but usage-metering applies only
+   to the 3 that call the Gmail Data API (`list_emails`/`get_email`/`search_emails`) plus not
+   `list_connected_accounts` - documented above rather than assumed silently.
+
+### New Blockers Discovered
+None blocking. F004's own live-AWS verification (OAuth against a real Google client, real token
+refresh, real Authorizer enforcement) is deferred exactly like F003's was - see the two new
+`deferred` entries in `epcc-features.json`.
+
+### Remaining Product/Non-Code Decisions
+- Gmail monthly commercial quota (`GMAIL_MONTHLY_REQUEST_LIMIT`) - pending, same status as
+  Mailchimp's.
+- F004 live AWS deployment verification - pending, same status as F003's.
+
+### F004 Status: ✅ COMPLETE
+Every acceptance criterion is satisfied, including the one corrected against the original plan
+(gmail-mcp's SaaS-only shape) and documented rather than silently substituted.
+
+### Next Session
+No further feature was started, per instruction. F001/F002/F003 were not reopened beyond the one
+approved, documented F002 exception (IntegrationMetadata generalization).
+
+---

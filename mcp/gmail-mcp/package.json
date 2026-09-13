@@ -1,0 +1,15 @@
+{
+  "name": "gmail-mcp",
+  "version": "1.0.0",
+  "description": "Production aloApp SaaS MCP server for Gmail - a thin adapter over gmail-service's HTTPS API. Not a local tool; see mcp/email-mcp for the local/personal Python utility.",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "zod": "^4.4.3"
+  }
+}
