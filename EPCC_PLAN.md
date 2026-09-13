@@ -2,16 +2,17 @@
 
 **Created**: 2026-09-12 | **Revised**: 2026-09-12 (v3 — all F001/F002 architecture decisions closed)
 **Source doc**: `~/Downloads/aloApp_SaaS_V1_Codex_Plan.md` | **Complexity**: Complex
-**Status**: **F001 implemented** (see `epcc-progress.md` Session 5). **F002, F003, F004 remain
-unimplemented** — every task description for them below (DynamoDB repos, Lambda Authorizer,
-entitlement/usage checks, Mailchimp Lambda, Gmail rebuild, etc.) is still a plan, not a status
-report. Nothing in this document should be read as "already built" unless it is explicitly F001.
+**Current status (2026-09-13): F001, F002, F003 backend, F004 backend, F004A and F005 core backend
+are COMPLETE / FROZEN. Stage 1 production MCP + shared auth is COMPLETE / FROZEN; see §15.**
+Earlier planning and implementation notes below are historical and may describe work as pending
+that later sessions completed. §15 supersedes their MCP status and portal/onboarding references.
+Live AWS/provider verification is still pending and is not implied by code completion.
 All fifteen architecture decisions (D1-D7 from v2, plus the five closed in §8) remain **FINAL for
 V1** unless real code or AWS constraints prove one technically impossible.
 
 > **Correction (2026-09-12)**: an earlier conversational summary of this plan's gap analysis
 > described F003's `EntitlementRepository`/usage work in past tense ("built", "construyó"), which
-> could be misread as already-implemented. It was not, and is not now — F003 has not been started.
+> could be misread as already-implemented. At the time of that correction F003 had not started.
 > This correction changes wording only; it does not change any architecture decision.
 
 > This revision supersedes v1's F001/F002/F003 numbering and task content. §1-3 (objective,
@@ -867,8 +868,8 @@ is **not** fully product-complete. It is split into four independently-tracked p
 | Piece | Status |
 |---|---|
 | **F005 core backend** (Java/CDK vertical slice) | **COMPLETE / FROZEN** |
-| **F005 production MCP** (`mcp/lusha-mcp` SaaS adapter) | **PENDING** |
-| **F005 integration credential onboarding** (end-user Lusha connect/configure UX) | **PENDING** - to be implemented through the platform/portal integration-management flow, not inside `common-lusha` business logic |
+| **F005 production MCP** (`mcp/lusha-mcp` SaaS adapter) | **COMPLETE / FROZEN — Stage 1, §15** |
+| **F005 integration credential onboarding** (end-user Lusha connect/configure UX) | **PENDING — Stage 4 API + minimal secure hosted handoff; no portal/dashboard (§15)** |
 | **F005 live provider verification** (real-credit validation against the actual Lusha API) | **PENDING** |
 | Workspace Tables | **DEFERRED / OUT OF CORE MVP PATH** (unchanged from §13/§13.2 - not reopened) |
 
@@ -1025,3 +1026,68 @@ remain PENDING, and Workspace Tables remain DEFERRED/OUT OF CORE MVP PATH - all 
 not silently dropped.
 
 No other feature was started after F005.
+
+## 15. Stage 1 — Production MCP and shared aloApp sessions — COMPLETE / FROZEN
+
+Closed 2026-09-13 by continuing the existing uncommitted implementation. F001–F005 backend
+code and CDK were not changed. The initial recovery found 36 passing tests but unsafe cache
+replacement/fallback semantics and an independently reproduced two-process refresh race.
+The user resolved the race through session ownership, not cross-process coordination.
+
+**Ownership (final):** one independently launched MCP configuration/session owns one independent
+F001 refresh-token family. The same canonical user may have multiple families. Mailchimp, Gmail
+and Lusha must obtain separate login families; multiple instances of one adapter must also
+obtain separate families. Sharing a family among independent refresh owners is invalid and
+unsupported. No distributed lock, cross-process coordinator or F001 security change was built.
+Opaque refresh tokens do not expose family identity, so independent bootstrap is a configuration
+requirement, not something the cache namespace can prove.
+
+**Completed product adapter:** Lusha SaaS exposes exactly search_contacts, get_credit_usage,
+quote_contact_reveal and reveal_contacts. They forward the existing backend contracts and all
+credit decisions, including confirmSpend/maxCredits and structured providerUsage/errors. No
+combined search/reveal or quote/reveal wrapper, direct provider call, Workspace Tables access
+or local-process spawn is reachable through the SaaS tool set. The local mode is preserved.
+
+**Shared auth:** all three adapters import mcp/shared/aloapp-api-client.js and its
+AloAppAuthSession. The client validates remote HTTPS, rejects redirects, refreshes/retries at
+most once after 401, does not refresh 403, and preserves structured errors. It redacts reflected
+auth values and never returns or logs tokens. Missing access may refresh before the first
+product call. Inside one process, concurrent refresh attempts await one promise; generation
+tracking avoids a second refresh for delayed 401 responses from an old access token.
+
+**Store and namespace:** SessionStore.load/save is a replaceable port, with FileSessionStore
+for V1. OS-user-scoped roots: Linux ~/.local/state/aloapp (absolute XDG_STATE_HOME supported),
+macOS ~/Library/Application Support/aloapp, Windows %LOCALAPPDATA%/aloapp. Namespace:
+SHA-256(JSON([normalized API endpoint, adapter name, ALOAPP_SESSION_ID]))/session.json.
+The ID is non-secret, stable across restarts, and defaults to the adapter name for a single
+instance. Explicit distinct IDs are required for multiple instances. Tokens never enter paths.
+Unix directories/files are created and tightened to 0700/0600. State is replaced using an
+exclusive temporary file, write, fsync, close, rename and Unix directory fsync.
+
+**Precedence and invalidation:** a valid cached rotated token always wins over bootstrap, even
+if environment values change; cache-only startup is supported. Corrupt/invalid/unreadable
+cache or a missing file in an initialized namespace returns SESSION_REAUTHENTICATION_REQUIRED,
+never automatic bootstrap fallback. Refresh first persists a token-free refreshing marker;
+a crash or ambiguous response cannot replay an already-consumed token after restart. A valid
+response saves the rotated pair; rejection/malformed response/network ambiguity/persistence
+failure invalidates the session. Reauthentication means a fresh login family and new session
+ID. Deleting all state destroys local history and must never be used to replay old bootstrap.
+Legacy unfinished caches are not silently migrated across environments; see mcp/shared/README.md.
+
+**Verification:** 78 passing tests across session (28), store (6), API client (11), Lusha (14),
+three-adapter shared-auth integration (6), Mailchimp (7), Gmail (6). Real successive Node
+processes prove R1 → R2 → exit → restart with stale bootstrap R1 → use R2 → persist R3.
+Provider/API responses are mocked; no live provider calls, AWS writes or Lusha credits were
+used. Native Windows/macOS filesystem behavior has not been run on this Linux host.
+
+**Remaining work is outside Stage 1:** Mailchimp's pre-existing missing automation/configuration
+SaaS routes and local-file handoff remain documented limitations; no frozen backend is reopened.
+Stage 2 targets AWS account 830814652644, profile aloapp-dev, region us-east-1, CDK CLI
+aws-cdk 2.199.0. Bootstrap was reported missing; bootstrap/deploy remain NOT AUTHORIZED and
+were not executed. Real E2E, provider validation, Stripe/billing and Meeting remain deferred.
+
+**Stage 4 design, not implemented:** API + minimal secure hosted credential handoff, no
+portal/dashboard. MCP requests setupUrl; the user supplies Mailchimp/Lusha credentials directly
+to aloApp in a browser, never through the LLM/MCP. A short-lived single-use random bearer token
+T is bound to userId + provider, only SHA-256(T) is stored in DynamoDB, it is consumed on success
+or failure, and raw T never enters logs/audit. No Stage 4 code was added.

@@ -1,0 +1,10 @@
+{
+  "name": "aloapp-mcp-shared",
+  "version": "1.0.0",
+  "description": "Shared aloApp auth-session/API-client module for the SaaS-mode MCP adapters (lusha-mcp, mailchimp-mcp, gmail-mcp). Imported by relative path, not published - no dependencies of its own beyond Node built-ins.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  }
+}

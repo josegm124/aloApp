@@ -1,12 +1,13 @@
 {
   "name": "lusha-mcp",
   "version": "1.0.0",
-  "description": "Local MCP server exposing the lusha-service API as tools for Claude Desktop.",
+  "description": "MCP server exposing Lusha as tools for Claude Desktop - ALOAPP_MODE=local (default, unchanged) talks to a locally-run lusha-service; ALOAPP_MODE=saas is the production adapter over the deployed aloApp API.",
   "private": true,
   "type": "module",
   "main": "index.js",
   "scripts": {
-    "start": "node index.js"
+    "start": "node index.js",
+    "test": "node --test"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",

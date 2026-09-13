@@ -1,5 +1,13 @@
 # aloApp
 
+**SaaS status (2026-09-13):** F001–F005 core backend and Stage 1 production MCP/shared auth are
+complete in the working tree; live AWS/provider verification remains pending. Start with
+[EPCC_PLAN.md §15](EPCC_PLAN.md#15-stage-1--production-mcp-and-shared-aloapp-sessions--complete--frozen)
+and [shared MCP sessions](mcp/shared/README.md) for current SaaS configuration. Each independently
+launched MCP configuration requires its own F001 login/token family and stable session identity.
+The local-domain orientation below predates the SaaS additions. No AWS bootstrap/deploy has
+been authorized or performed as part of Stage 1.
+
 Four independent product domains, each split into single-responsibility modules with its own
 MCP adapter, so any one can be deployed, versioned, and driven by an LLM/MCP client on its own:
 
@@ -17,6 +25,73 @@ MCP adapter, so any one can be deployed, versioned, and driven by an LLM/MCP cli
   everything else here. See [§12](#12-email-mcp-a-fourth-unrelated-domain).
 
 The rest of this README (§2-10) covers Mailchimp/Lusha specifically.
+
+---
+
+## Quick orientation (read this first, especially if you're an LLM opening this repo cold)
+
+**What this actually is**: not one product. It's four independent tools that happen to share one
+Git repo and one Maven reactor, because each was split (or folded in from a sibling project) to
+follow the same rule — *no domain may have a compile-time or runtime dependency on another* —
+which is what lets them coexist here without becoming a second monolith. If you're here to work
+on one domain, you can safely ignore the other three; nothing you do in one can break another
+(and if it does, that's a bug in this isolation, not an acceptable tradeoff — see "How this repo
+grows" below).
+
+| Domain | Stack | Lives in | Talk to it via |
+|---|---|---|---|
+| **Mailchimp** | Java 17 / Spring Boot | `common/common-mailchimp`, `services/mailchimp-service`, `mcp/mailchimp-mcp` | REST on `:8080`, or `mailchimp-mcp` over stdio |
+| **Lusha** | Java 17 / Spring Boot | `common/common-lusha`, `services/lusha-service`, `mcp/lusha-mcp` | REST on `:8081`, or `lusha-mcp` over stdio |
+| **Meeting Knowledge Assistant** | Java 21 + Python + Node/React | `common/common-knowledge`, `services/knowledge-backend`, `services/knowledge-retrieval-service`, `services/embedding-service`, `mcp/knowledge-mcp`, `web/knowledge-web-app` | Web UI, REST, or `knowledge-mcp` over stdio |
+| **email-mcp** | Python | `mcp/email-mcp` | `email-mcp` over stdio only — no REST, no UI |
+
+Read §1-10 for Mailchimp/Lusha, §11 for the knowledge domain, §12 for email-mcp. Each domain's own
+component directories also have their own READMEs with more detail than this file carries.
+
+**Don't take any status claim in this README on faith — re-verify it, it's cheap:**
+
+```bash
+JAVA_HOME=/path/to/jdk-21 mvn clean install    # from repo root: all 9 Java modules, healthy = all SUCCESS
+git log --oneline -5                            # what actually landed recently
+git remote -v && git status                     # what's pushed vs. local-only
+```
+
+As of the last verified session: pushed to `github.com/josegm124/aloApp`, branch `main`. Tag
+`v1.0.0` exists locally (Mailchimp/Lusha's first release) but was **not** pushed — check `git tag`
+and `git ls-remote --tags origin` if that matters to what you're doing.
+
+**Cross-domain gotchas that aren't obvious from any single file:**
+
+- **Two JDKs, one reactor.** Mailchimp/Lusha target Java 17; the knowledge-* modules require
+  Java 21. Building the whole repo needs `JAVA_HOME` on a JDK 21 — it still emits correct Java 17
+  bytecode for the other modules. Building with a JDK 17 `JAVA_HOME` fails the knowledge-* modules
+  with a bytecode-version mismatch, not a clear "wrong Java version" message — if you see
+  `class file version 65.0 ... only recognizes ... 61.0`, this is why.
+- **Port collision by default.** `mailchimp-service`/`knowledge-backend` both default to `:8080`;
+  `lusha-service`/`knowledge-retrieval-service` both default to `:8081`. Fine individually, breaks
+  if you run one from each pair at once — see §11 for the env vars to change.
+- **Three unrelated secrets strategies, on purpose, not inconsistency**: macOS Keychain
+  (Mailchimp/Lusha, §5), plain env vars (knowledge domain, §11), GNOME Keyring (email-mcp, §12).
+  Don't try to unify these — the domains don't share a deployment target, so there's nothing to
+  unify for.
+- **The knowledge-* Maven modules have their own parent POM lineage**, not this repo's root
+  `alo-app` pom — see §1. A past mistake worth not repeating: when these modules were first folded
+  in, their `<parent>` still pointed (via `relativePath`) at a *different* reactor pom that only
+  happened to resolve because it was cached in `~/.m2` from building the sibling project earlier.
+  It looked fine until that cache was cleared. If you fold in a fifth domain the same way, purge
+  `~/.m2` for its groupId and do a clean build before trusting it compiles here.
+
+**How this repo grows** (the pattern used twice already, for the knowledge domain and for
+email-mcp): a candidate project gets restructured *in its own repo first* into
+single-responsibility pieces mirroring this layout (`common/`, `services/`, `mcp/`, `web/` as
+needed), verified there, and only then copied in — never moved, so the source project stays
+intact and independently versioned. After copying, verify the same three things every time: (1)
+`mvn dependency:tree` on the new and existing modules shows zero cross-domain references in
+either direction, (2) if it ships an MCP adapter, a real MCP client sees only that adapter's own
+tools, (3) no secret, token, or credential file rode along in the copy — check the source
+project's own `.gitignore` before copying, don't assume.
+
+---
 
 ## Table of contents
 

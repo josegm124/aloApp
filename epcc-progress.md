@@ -1299,3 +1299,69 @@ subtasks for the three open pieces). No source code, tests, or CDK changed.
 
 ### F005 Status: Four pieces tracked independently (see table above) - not represented as fully
 product-complete. The backend implementation itself was not reopened or modified.
+
+---
+
+## Session 18: Stage 1 Recovery and Completion — 2026-09-13
+
+### Recovery
+
+Recovered the previous LLM's uncommitted changes: 10 modified and 9 untracked files, including
+Lusha's four SaaS tools, shared API/auth clients, Mailchimp/Gmail migration and 36 passing tests.
+No work was reset, checked out destructively or discarded. The root README orientation edit
+predated Stage 1 and was preserved. Backend Java/CDK remained frozen.
+
+Found direct cache truncation, unsafe bootstrap fallback on corrupt cache, changed-env precedence,
+no persistent invalidation, no endpoint/configuration namespace, missing HTTPS enforcement,
+missing refresh-response validation and missing in-process refresh coalescing. Two existing tests
+asserted now-rejected fallback behavior; they were replaced with the approved fail-closed cases.
+
+### Explicit STOP and Resolution
+
+Two real Node processes, one per adapter, were bootstrapped with the same synthetic refresh token.
+Both submitted it; a simulated F001 response accepted one and rejected the other as reuse,
+revoking that family. No real credential or provider was involved. Stopped and reported BLOCKED.
+The user confirmed one independent F001 token family per independent configuration/refresh owner,
+even for the same canonical user. Family sharing across processes is invalid configuration; no
+distributed locking/cross-process coordination was authorized or built. This resolved the STOP.
+
+### Completed Work
+
+- Added SessionStore/FileSessionStore with OS-user roots, endpoint + adapter + session-ID
+  namespaces, 0700/0600 Unix permissions, and temporary-file/fsync/close/rename replacement.
+- Cache always wins over bootstrap; restart can omit bootstrap tokens. Corrupt/missing/invalid
+  authoritative state fails closed. New authentication uses a fresh family and new session ID.
+- A durable refreshing marker precedes network submission; malformed/ambiguous/failed refresh
+  cannot replay its token on restart. Reauthentication-required state contains no tokens.
+- Added in-process refresh coalescing plus generation tracking for late 401s, bounded refresh
+  timeout, response validation, HTTPS/redirect enforcement, and reflected-token redaction.
+- Kept the existing four Lusha tools and local behavior. All three adapters use the same client;
+  Mailchimp synchronous errors now preserve structured backend/auth details too. Entry points
+  accept cache-only startup and ALOAPP_SESSION_ID; file URL comparison handles encoded paths.
+- Updated shared/adapter READMEs and examples to use independent families A/B/C and explicit
+  configuration IDs. Updated EPCC_PLAN.md and epcc-features.json with current Stage 1 status.
+
+### Verification
+
+78 tests pass: session 28, store 6, API client 11, Lusha 14, real MCP/shared-client integration
+across three adapters 6, Mailchimp 7, Gmail 6. Tests cover rotation and real-process restart
+R1 → R2 → restart with R1 → use R2 → R3, cache precedence, durable invalidation, corrupt state,
+missing state, timeout, malformed responses, interrupted writes, permission repair, namespaces,
+simultaneous/late 401s, HTTPS/redirect rules, sensitive-output handling, Lusha routes/errors and
+no SaaS process spawn/direct-provider calls. A new test exposed JSON null being mistaken for
+absent cache; corrected and verified before completion. git diff --check passes.
+
+All external responses are mocked. Tests use isolated temporary directories, never the user's
+real session cache. No AWS/provider request or Lusha credit spend occurred. No backend/CDK edits
+or commit. Native macOS/Windows filesystem operations remain unverified on this Linux host.
+
+### Final Status and Handoff
+
+STAGE_1_STATUS = COMPLETE / FROZEN. No Stage 1 blocker remains. F001/F002/F003 backend/F004
+backend/F004A/F005 core backend remain COMPLETE / FROZEN. F005 production MCP is complete;
+F005 as an entire product still awaits onboarding and live verification.
+
+Stage 2: account 830814652644, profile aloapp-dev, us-east-1, aws-cdk 2.199.0; bootstrap reported
+missing. Neither bootstrap nor deploy was run, and neither is authorized. Stage 4 remains only
+the approved API + minimal secure browser handoff design (no portal/dashboard), with hash-only,
+short-lived, single-use setup tokens consumed on success or failure. No Stage 4 implementation.
