@@ -1062,3 +1062,71 @@ read-only `account_usage`/filter-catalog calls) once F005 coding actually begins
 the stale "search/preview is free" deferred note in place). No source code changed.
 
 ### F005 Status: 🔶 PLANNING ONLY - implementation not started.
+
+---
+
+## Session 14: F005 Live Provider Discovery (Read-Only Only) - 2026-09-13
+
+### Summary
+Per explicit instruction, used the connected `mcp__claude_ai_Lusha__*` tools to replace several
+implementation-time assumptions with real account/API data - restricted strictly to operations each
+tool's own description (and where present, its response's `billing.creditsCharged`) confirmed as
+non-credit-consuming. No search, enrich, signals, recommendations, lookalike, or table-mutation
+tool was called. **Still planning only - no Lusha source code was written.**
+
+### What Was Called
+`account_usage`, `purchase_options`, `prospecting_contact_filters` (departments, seniority,
+all_countries, existing_data_points, locations, job_titles), `prospecting_company_filters` (sizes,
+revenues, business_model, company_type, industries_labels, intent_topics, locations, technologies),
+`signals_contact_filters`, `signals_company_filters`, `recommendations_contacts_filters`,
+`recommendations_companies_filters`, `table_columns_catalog` (contacts + companies), `table_list`
+(contacts + companies), `table_status` (one existing table per entity type, metadata only - no row
+PII read). All confirmed free by their own tool description; several also returned an explicit
+`billing.creditsCharged: 0`.
+
+### Confirmed Exactly as External Documentation Described
+Email reveal = 1 credit, phone reveal = 5 credits, search billed in 25-result blocks for both
+contact and company search (real number now, not just documentation's word) - correcting §11/§13's
+original "search is free" assumption a second time, this time with live confirmation. Data
+Waterfall exists as a real, per-call controllable feature. No dedicated quote endpoint exists.
+
+### New Real Data Obtained
+A complete live pricing map (17 distinct billable actions with exact credit/quantity/tool
+mappings); real rate limits for this account/plan (50/min, 150/hr, 1500/day - materially higher
+than the ~5/min the discovery document guessed); real contact/company filter catalogs (departments,
+seniority levels with ids, ISO-2 countries, existing-data-point types, headcount/revenue bands,
+business models, company types, industries with real sub-industry ids, and query-resolved
+locations/job-titles/technologies); confirmation that contact/company ids are opaque strings
+(encrypted or legacy integer) consistently across every tool that accepts one, supporting the
+planned `search -> id -> reveal/enrich by id` flow structurally, though concrete id values weren't
+observed (that needs a live search, excluded here).
+
+### Hard Stop Raised - Not Resolved, Tool Not Called
+`table_get_entities`'s own description says "does not consume credits," but the live
+`account_usage` pricing map names a `tableRead` action (1 credit per 25 rows) whose `tools` array
+names exactly `table_get_entities`. Two live sources from the same integration disagree. Per
+instruction, this was reported rather than resolved by guessing, and the tool was not called.
+
+### New Architectural Finding (Not Anticipated by the Original Discovery Input)
+Lusha credits pool at the **Lusha-account level, not per user/seat** - this account's existing
+Workspace tables are owned by several different real users, all drawing from one account-wide
+credit balance. A single aloApp user does not automatically get an isolated Lusha credit pool.
+Flagged as a new open product decision (Lusha-account-to-aloApp-user mapping), not resolved here.
+
+### Deliberately Not Persisted Into Committed Docs
+`table_list`'s response included real employee names, emails, and table/workspace URLs belonging to
+the connected account. That was reported directly to the user in this session but was **not**
+written into `EPCC_PLAN.md`/`epcc-features.json`/`epcc-progress.md` - those keep only structural,
+product-level findings (pricing, rate limits, catalogs, architecture implications), not live
+organizational PII.
+
+### Files Changed
+`EPCC_PLAN.md` (new §13.1 live-discovery subsection); `epcc-features.json` (F005's
+`_verifiedDiscovery` split from a new `_liveDiscovery` field, two new acceptance criteria, three
+subtask updates - the account-usage-route subtask marked `partial`, two new pending subtasks for
+the `table_get_entities` contradiction and the account-pooling product decision). No source code
+changed.
+
+### F005 Status: 🔶 PLANNING ONLY, discovery advanced - implementation still not started. Two new
+items block a fully safe implementation: the `table_get_entities` billing contradiction, and the
+Lusha-account-to-aloApp-user mapping product decision.

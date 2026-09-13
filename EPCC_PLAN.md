@@ -739,3 +739,66 @@ as a side effect of planning.
 
 **Status: planning only.** No `common-lusha`/`services/lusha-service`/`mcp/lusha-mcp` files were
 created or modified in this pass. Lusha implementation has not started.
+
+### 13.1 Live provider discovery (2026-09-13) — read-only/non-credit-consuming calls only
+
+Using the `mcp__claude_ai_Lusha__*` tools connected to this environment, called only where each
+tool's own description and (where present) its response's `billing.creditsCharged` confirmed no
+credit spend - no search, enrich, signals, recommendations, or table-mutation tool was called. This
+replaces several implementation-time assumptions above with real, current-account data. Full
+per-field results (including this account's real credit balance, employee/table data, and the
+complete filter enumerations) were reported to the user directly rather than duplicated here, since
+some of that is this account's live organizational data, not appropriate for a committed plan file.
+
+**Confirmed exactly as external documentation described:** email reveal = 1 credit, phone reveal =
+5 credits, search billed in blocks of 25 results/credit (both `contactSearch` and `companySearch` -
+correcting §11/§13's original "search is free" assumption a second time, now with a real number,
+not just the discovery document's word for it). Data Waterfall exists as a real, per-call
+controllable feature (`prospecting_contact_enrich`'s own schema exposes `waterfallEnabled`,
+defaulting to an account-level setting). No dedicated quote/reservation endpoint exists among the
+connected tools - `quoteContactReveal` stays an aloApp-only estimate, as already planned.
+
+**Confirmed, not previously known:** a real live pricing map naming every credit-consuming action
+by key (`revealEmail`, `revealPhone`, `revealCompany`, `revealCompanyPremiumData`, `companySearch`,
+`contactSearch`, `lookalikeCompany`, `lookalikeContact`, `contactRecommendationsReveal`,
+`companyRecommendationsReveal`, `showSignalsCompany`, `showSignalsContact`, `signalScoreCompany`,
+`signalScoreContact`, `buyingGroupReveal`, `conversationsSearch`, `conversationsTranscript`, and
+`tableRead` - see the contradiction below) each with `credits`/`perQuantity`/the exact tool names it
+applies to; real rate limits for this account/plan (50/minute, 150/hour, 1500/day - materially
+higher than the discovery document's guessed "~5/minute for the usage endpoint," and this appears
+to be one shared API-wide budget rather than a per-endpoint limit, though that reading wasn't
+stress-tested); the real contact/company filter catalogs (departments, seniority, all_countries,
+existing_data_points, sizes, revenues, business_model, company_type, industries_labels with real
+sub-industry ids, and query-resolved locations/job_titles/technologies); confirmation that every
+contact/company id used across search/enrich/lookalike/signal tools is an opaque string (an
+encrypted `"v1...."` form or a legacy integer) - the target flow `search result -> provider id ->
+reveal/enrich by that id` is architecturally sound, though concrete id *values* were not observed
+(that needs an actual search call, excluded here).
+
+**New architectural finding, not anticipated by the original discovery input.** Lusha credits are
+pooled at the **Lusha-account level, not per user/seat** - this account's existing Workspace tables
+are owned by several different real users who all draw from the one `account_usage`-reported credit
+pool. A single aloApp user integration does not automatically get an isolated credit pool; if
+multiple aloApp users share one underlying Lusha account/API key, their real spend is not isolated
+from each other. **This needs a product decision before `PROVIDER_CREDITS_EXHAUSTED` semantics can
+be designed correctly for a multi-tenant SaaS** - tracked as a new open item, not resolved here.
+
+**Hard stop raised, not resolved - `table_get_entities` was NOT called.** Its own tool description
+states `"Credits: does not consume credits,"` but the live `account_usage` pricing map names a
+`tableRead` action (1 credit per 25 rows) whose `tools` array names exactly `table_get_entities`.
+Two live sources from the same integration disagree on whether reading table rows is billable. Per
+this feature's own instruction, this was reported rather than resolved by guessing - before any
+Workspace-table read is used in a billing-safe F005 code path, this must be checked directly against
+Lusha (support/dashboard/OpenAPI) or the code must conservatively treat it as billable.
+
+**Still not confirmed (implementation-time, as before):** the exact account-usage HTTP route (the
+MCP layer abstracts transport - no raw path is observable this way); whether Data Waterfall is
+actually active on this account; Data Waterfall's differentiated pricing (no separate tier appears
+in the live pricing map); real per-request `creditsCharged` vs. `estimatedCredits` divergence (needs
+a live reveal, excluded here).
+
+**F005 sizing: partially unblocked.** Credit economics, rate limits, filter catalogs, and the id
+model are now real and confirmed - enough to design DTOs, the domain capability signatures, and the
+confirm/`maxCredits` guardrail with confidence. Still blocking a complete, safe implementation: the
+`table_get_entities` billing contradiction above, and the one-Lusha-account-per-how-many-aloApp-users
+product decision. Lusha implementation still has not started.
