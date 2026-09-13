@@ -265,3 +265,112 @@ Begin F002 (Minimal AWS Control Plane) - not started yet, per explicit instructi
 in this session.
 
 ---
+
+## Session 7: F002 (Minimal AWS Control Plane) - 2026-09-12
+
+### Summary
+Implemented F002 in full: DynamoDB repository adapters, Secrets Manager adapter, the Lambda
+Authorizer handler, four thin auth Lambda handlers, and a standalone CDK app. F001 was not
+modified. Hit one genuine architecture blocker mid-implementation (CDK's `TokenAuthorizer`
+construct refuses to synthesize unattached to any Method, and F002 has no protected route) -
+stopped and reported it per the user's explicit process rather than deciding unilaterally; user
+approved deferring the Authorizer's API-Gateway attachment to F003, documented as an intentional
+phase boundary, not an F002 gap.
+
+### Files Changed
+- `common/common-platform`: new `domain/integration/*` (IntegrationMetadata, IntegrationStatus,
+  IntegrationMetadataRepository), `domain/secret/*` (SecretStore, SecretNotFoundException),
+  `config/PlatformAwsProperties`, `infrastructure/aws/*` (DynamoDbClientConfig,
+  SecretsManagerClientConfig, UserItem/RefreshTokenItem/IntegrationItem, the three
+  `DynamoDb*Repository` adapters, SecretsManagerSecretStore,
+  SecretsManagerJwtSigningKeyEnvironmentPostProcessor + `META-INF/spring.factories`), plus
+  `SecretsManagerSecretStoreTest` and three `*IT.java` DynamoDB Local integration tests
+- `services/platform-service`: new `lambda/*` package (PlatformDependencies, LambdaJson,
+  LambdaResponses, Register/Login/Refresh/LogoutLambdaHandler, JwtLambdaAuthorizerHandler) + their
+  unit tests; pom.xml gained aws-lambda-java-core/-events and the maven-shade-plugin (produces a
+  `-aws` classifier uber-jar for Lambda deployment)
+- `infra/platform-cdk` (new, standalone Maven module, NOT in the root reactor): PlatformCdkApp,
+  PlatformStack, PlatformStackTest (7 CDK-assertion tests)
+- Root `pom.xml`: added `awssdk.version`/`testcontainers.version` properties
+
+### AWS Resources Introduced (via CDK)
+3 DynamoDB tables (Users with email-index GSI, RefreshTokens with token-hash-index + family-index
+GSIs, Integrations with userId+provider composite key), all PAY_PER_REQUEST/RemovalPolicy.RETAIN;
+1 Secrets Manager secret (JWT signing key, placeholder value, AWS-managed KMS key, no CMK); 5
+Lambda functions (register/login/refresh/logout + authorizer, Java 17, pointed at
+platform-service's shaded jar); 1 API Gateway REST API with 4 public routes. No
+`AWS::ApiGateway::Authorizer` resource yet - see phase-boundary decision.
+
+### Repository Adapters Implemented
+`DynamoDbUserRepository`, `DynamoDbRefreshTokenRepository`, `DynamoDbIntegrationMetadataRepository`
+- all verified against real DynamoDB Local (not just compiled), see Blockers below for how.
+
+### Lambda Authorizer Behavior
+`JwtLambdaAuthorizerHandler`: TOKEN-type, extracts the Bearer token, validates via
+`AccessTokenService`, builds an Allow IAM policy with `principalId`/`context.userId` on success;
+throws (→ API Gateway 401) on any failure (missing header, wrong scheme, expired, malformed, bad
+signature). No entitlement/subscription/usage data ever enters its context. 6/6 required scenarios
+tested. Not yet attached to API Gateway - deferred to F003 per the phase-boundary decision.
+
+### Auth Lambda Behavior
+Four handlers (`Register/Login/Refresh/LogoutLambdaHandler`), each parsing the API Gateway proxy
+event, building the existing F001 command, calling the existing F001 use case, and mapping the
+result/exception to a response - zero duplicated business logic. Error mapping mirrors
+`PlatformExceptionHandler`'s HTTP-path codes for consistency.
+
+### IAM Model
+Each auth Lambda's execution role gets `grantReadWriteData` on Users + RefreshTokens (not
+Integrations - unused until F003+) and `grantRead` on the signing-key secret. The Authorizer
+function gets only `grantRead` on the secret - no DynamoDB access at all, since it never performs
+a DynamoDB operation. A CDK test asserts no IAM policy statement in the whole stack uses a
+wildcard `Resource`.
+
+### Tests and Build Results
+49 new tests. `mvn test` (unit only, no Docker) on common-platform + platform-service: 22 + 21
+passing. `infra/platform-cdk`'s own `mvn test`: 7/7 passing (synth succeeds; 3 tables on-demand
+billing; Authorizer function exists with 0 `AWS::ApiGateway::Authorizer` resources; all 4 routes
+have `AuthorizationType: NONE`; 5 Lambda functions; 1 secret; no wildcard IAM resources).
+Full-reactor `mvn test -fae`: common-core/common-lusha/common-mailchimp/common-platform/
+mailchimp-service/lusha-service/platform-service all SUCCESS (173 tests); common-knowledge fails
+as before (pre-existing JDK17-vs-21 constraint, unrelated).
+
+**DynamoDB Local blocker, resolved for verification purposes**: Testcontainers 1.21.3's bundled
+docker-java client cannot negotiate with this sandbox's Docker Engine 29.7.2 (`client version 1.32
+is too old` - a known, actively-tracked upstream Testcontainers issue, confirmed via GitHub
+#11212, not a defect in this code). The three `*IT.java` classes are written correctly against
+Testcontainers (portable, will work in most real environments/CI) but could not be *executed* via
+Testcontainers in this sandbox. Verified them for real instead by starting DynamoDB Local directly
+via the Docker CLI (bypassing Testcontainers' broken client), temporarily pointing the same test
+code at that container, confirming 14/14 pass against the real DynamoDB wire protocol, then
+reverting the test files to their proper Testcontainers-based form before committing.
+
+### Deviations From the Approved Plan
+1. Built common-platform's own `SecretStore` port (store/retrieve/delete) + `SecretsManagerSecretStore`
+   instead of reusing common-core's `SecretProvider` (read-only, Keychain-shaped) - Secrets Manager
+   needs write capability for storing user-submitted provider credentials, which `SecretProvider`
+   was never designed for.
+2. "Contract test suite run against both InMemory and DynamoDB Local" was satisfied as two separate
+   test suites covering the same behavioral contract, not one shared parameterized test class.
+3. **Architecture decision, stopped and reported, user-approved**: CDK's `TokenAuthorizer` cannot
+   synthesize unattached to a Method; deferred its creation/attachment to F003 rather than
+   protecting a public auth route or adding an artificial endpoint. F002's acceptance criteria and
+   F003's task list were both updated to reflect this as an intentional phase boundary.
+4. `services/platform-service`'s shaded Lambda jar is ~84MB (bundles Spring Boot's web stack even
+   though the Lambda handlers don't use Spring) - functionally fine, but a good future optimization
+   (e.g. a leaner Lambda-only module) rather than something fixed now.
+
+### New Blockers Discovered
+None blocking. The Testcontainers/Docker-29.x incompatibility (above) is an environment/tooling
+constraint outside this codebase, worked around for verification, and will self-resolve once
+Testcontainers ships its fix or the sandbox's Docker version changes.
+
+### F002 Status: ✅ COMPLETE
+Every completion criterion is satisfied except full end-to-end Authorizer attachment, which is
+explicitly and intentionally F003's first task (see EPCC_PLAN.md §5's phase-boundary note).
+
+### Next Session
+F003 (Mailchimp Lambda Vertical Slice) is next - not started, per explicit instruction not to begin
+it in this session. Its first two tasks are now: (1) create the CDK TokenAuthorizer backed by
+F002's JwtLambdaAuthorizerHandler with cache TTL=0, (2) attach it to the first Mailchimp Method.
+
+---

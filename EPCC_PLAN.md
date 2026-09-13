@@ -221,9 +221,10 @@ web UI, no usage dashboards.
    connection reference (e.g. `secretRef`, `status`); needed by F003/F004 to resolve which secret
    to load (2h) — Deps: none — Risk: Low
 8. CDK stack: three separate DynamoDB tables — Users, RefreshTokens, Integrations (D3a, final) —
-   Secrets Manager foundation using the AWS-managed key (D above), the Lambda Authorizer attached
-   to API Gateway with **caching disabled (TTL=0, D2a, final)**, the four auth Lambda functions
-   (2.5h) — Deps: 1, 2, 3, 5, 6, 7 — Risk: Medium
+   Secrets Manager foundation using the AWS-managed key (D above), the four public auth Lambda
+   functions wired to API Gateway, and the Authorizer Lambda function created and
+   IAM-permissioned (read access to the signing-key secret only) — **but not yet attached to API
+   Gateway** (2.5h) — Deps: 1, 2, 3, 5, 6, 7 — Risk: Medium
 9. Contract test suite run against both `InMemory*` and `DynamoDb*` (DynamoDB Local) — proves the
    two implementations are interchangeable behind the same port (2h) — Deps: 1, 2 — Risk: Medium
 10. Tests: Authorizer allows a valid JWT and denies expired/malformed/bad-signature tokens;
@@ -231,14 +232,30 @@ web UI, no usage dashboards.
 
 **Total: 20.5h.**
 
+**Phase-boundary decision (not an F002 gap):** the CDK `TokenAuthorizer`/
+`AWS::ApiGateway::Authorizer` construct is deferred to F003. AWS CDK's `TokenAuthorizer` L2
+construct hard-fails synthesis if it is not attached to at least one API Gateway Method — confirmed
+empirically by actually running `mvn test` against the real CDK library, not assumed — and F002 has
+no protected route to attach it to: all four routes here (register/login/refresh/logout) are
+deliberately public (D2). Rejected alternatives: protecting one of the four public routes (breaks
+login/refresh — you can't hold a JWT before logging in) and adding an artificial endpoint solely to
+give the Authorizer somewhere to attach (out of F002's scope). F003 creates the `TokenAuthorizer`
+backed by this same `JwtLambdaAuthorizerHandler` and attaches it to the first Mailchimp Method —
+see F003 task 1 below, now the explicit first infrastructure task of that feature.
+
 **Acceptance criteria**:
 - `DynamoDb*` repositories satisfy the exact same port contract as their `InMemory*` counterparts.
 - Secrets Manager values are never logged, never returned to an MCP client, never placed in a JWT.
-- The Lambda Authorizer rejects invalid/expired/malformed/bad-signature tokens before any product
-  Lambda executes, and forwards `userId` to the product Lambda when it accepts.
+- `JwtLambdaAuthorizerHandler` is implemented, tested, packaged, provisioned as a Lambda function,
+  and ready for attachment to the first protected API Gateway Method in F003 — covering: valid JWT
+  accepted with the correct canonical `userId` produced; expired/malformed/bad-signature JWT
+  rejected; missing `Authorization` header rejected; wrong auth scheme rejected; no entitlement,
+  subscription, or usage data ever placed in the Authorizer context; no response caching will be
+  used once it is attached in F003 (cache TTL = 0).
 - A user's integration reference (e.g. Mailchimp `secretRef`) can be looked up by
   `(userId, provider)`.
-- The whole slice deploys via CDK with no manual console steps.
+- The whole slice (minus the not-yet-attached Authorizer, see above) deploys via CDK with no manual
+  console steps.
 
 ## 6. F003 — Mailchimp Lambda Vertical Slice (renumbered from v1's F002, expanded)
 
@@ -254,37 +271,47 @@ MCP -> API Gateway -> Lambda Authorizer -> authenticated userId -> Mailchimp Lam
 No full Spring Boot runtime, no local Keychain dependency, no local-filesystem cross-product
 dependency, no second LLM in the backend, in this path.
 
-1. Add AWS Lambda Java deps to `mailchimp-service`, following `RetrievalServiceLambdaHandler`'s
+**Task 1-2 are F003's explicit first infrastructure work** — completing the phase-boundary
+decision made in F002 (§5): the `TokenAuthorizer` construct did not exist before this feature.
+
+1. CDK: create the API Gateway `TokenAuthorizer` backed by the existing F002
+   `JwtLambdaAuthorizerHandler`, cache TTL = 0 (D2a, final) (0.5h) — Deps: F002 task 8 — Risk: Low
+2. Add AWS Lambda Java deps to `mailchimp-service`, following `RetrievalServiceLambdaHandler`'s
    shape (1h) — Deps: none — Risk: Low
-2. `MailchimpExportLambdaHandler`/`MailchimpImportLambdaHandler` — receive the already-
-   authenticated principal from the Authorizer context, no JWT parsing here (2h) — Deps: 1, F002
+3. `MailchimpExportLambdaHandler`/`MailchimpImportLambdaHandler` — receive the already-
+   authenticated principal from the Authorizer context, no JWT parsing here (2h) — Deps: 2, F002
    task 5 — Risk: Medium
-3. Minimal `EntitlementRepository`/`EntitlementPolicy` (per-product boolean-or-similar entitlement
+4. Minimal `EntitlementRepository`/`EntitlementPolicy` (per-product boolean-or-similar entitlement
    record, DynamoDB-backed) (2h) — Deps: F002 — Risk: Low
-4. Minimal `UsageCounterRepository` with an atomic per-product monthly-counter increment
+5. Minimal `UsageCounterRepository` with an atomic per-product monthly-counter increment
    (DynamoDB) (2h) — Deps: F002 — Risk: Medium (atomicity under concurrent calls)
-5. Integration lookup: read the user's Mailchimp `secretRef` via F002's
+6. Integration lookup: read the user's Mailchimp `secretRef` via F002's
    `IntegrationMetadataRepository` (1h) — Deps: F002 task 7 — Risk: Low
-6. Secret resolution via `SecretsManagerSecretProvider` (F002), replacing the Keychain call in
+7. Secret resolution via `SecretsManagerSecretProvider` (F002), replacing the Keychain call in
    this path — requires introducing a `saas`/`lambda` Spring profile in `mailchimp-service` so the
    existing `MacOsKeychainSecretProvider` wiring isn't used here (see §7 contradictions) (1.5h) —
    Deps: F002 task 3 — Risk: Medium
-7. Wire the existing `ExportMailchimpCampaignsUseCase`/`ImportContactsFromFileUseCase` unchanged
-   (0.5h) — Deps: 2-6 — Risk: Low
-8. CDK stack: Mailchimp Lambdas behind API Gateway + the shared Authorizer (F002 task 8) (2h) —
-   Deps: F002 task 8 — Risk: Low
-9. Structured response envelope (`success`/`data`/`usage`/`warnings`/`executionId`) + a minimal
-   DynamoDB audit write per call (1.5h) — Deps: 2 — Risk: Low
-10. `mailchimp-mcp`: add the SaaS profile from D6 (HTTPS-only, no `ensure_api_running`, no
+8. Wire the existing `ExportMailchimpCampaignsUseCase`/`ImportContactsFromFileUseCase` unchanged
+   (0.5h) — Deps: 3-7 — Risk: Low
+9. CDK: attach Mailchimp Lambdas behind API Gateway, with the `TokenAuthorizer` from task 1
+   attached to those Methods — the first Methods in this stack to actually use it (2h) — Deps: 1,
+   3 — Risk: Low
+10. CDK assertions proving the protected Mailchimp Method references the `TokenAuthorizer` (1h) —
+    Deps: 9 — Risk: Low
+11. Structured response envelope (`success`/`data`/`usage`/`warnings`/`executionId`) + a minimal
+    DynamoDB audit write per call (1.5h) — Deps: 3 — Risk: Low
+12. `mailchimp-mcp`: add the SaaS profile from D6 (HTTPS-only, no `ensure_api_running`, no
     localhost default); LOCAL profile unchanged (1.5h) — Deps: none — Risk: Low
-11. Local test harness (SAM local or a manual event JSON with a stubbed authorizer context) (1h)
-    — Deps: 1-9 — Risk: Low
-12. Tests: full path including entitlement-denied, usage-exhausted, missing-secret, and provider-
-    error normalization (2h) — Deps: 1-9 — Risk: Low
+13. Local test harness (SAM local or a manual event JSON with a stubbed authorizer context) (1h)
+    — Deps: 1-11 — Risk: Low
+14. Integration/proof test: an invalid access token cannot reach the Mailchimp Lambda, and a valid
+    token's `userId` propagates all the way through — the first real infrastructure-level, not just
+    unit-level, proof of the Authorizer (1.5h) — Deps: 9 — Risk: Medium
+15. Tests: full path including entitlement-denied, usage-exhausted, missing-secret, and provider-
+    error normalization (2h) — Deps: 1-11 — Risk: Low
 
-**Total: 18h** (was 10h in v1 — the increase is the entitlement/usage/integration/secret/audit
-work v1 had deferred to later phases, now pulled forward so this slice is the real reference
-pattern per your instruction, not a shortcut).
+**Total: 21.5h** (was 18h — +3.5h for the Authorizer-attachment work deferred here from F002: tasks
+1, 10, and 14).
 
 ## 7. F004 — Gmail SaaS Rebuild (renumbered from v1's F003)
 

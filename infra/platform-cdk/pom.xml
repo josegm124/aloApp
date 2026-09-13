@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>com.cead</groupId>
+    <artifactId>platform-cdk</artifactId>
+    <version>1.0.0</version>
+    <packaging>jar</packaging>
+    <name>platform-cdk</name>
+    <description>
+        AWS CDK (Java) app for F002's Minimal AWS Control Plane: the Users/RefreshTokens/
+        Integrations DynamoDB tables, the JWT-signing-key secret, the auth Lambdas
+        (register/login/refresh/logout), and the API Gateway TOKEN Lambda Authorizer (cache
+        disabled). Deliberately NOT part of the root Maven reactor - a CDK app's dependency graph
+        (aws-cdk-lib, constructs) is unrelated to the Spring Boot services it deploys, matching how
+        mcp/* adapters also sit outside the reactor. Build/test with `mvn test` from this
+        directory. `Code.fromAsset` references services/platform-service's shaded Lambda jar by
+        relative path - build that module first (`mvn -pl services/platform-service -am package`)
+        before running this module's tests, since synthesis reads that file from disk.
+    </description>
+
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <maven.compiler.release>17</maven.compiler.release>
+        <cdk.version>2.199.0</cdk.version>
+        <constructs.version>10.4.2</constructs.version>
+        <junit.version>5.12.2</junit.version>
+        <assertj.version>3.27.3</assertj.version>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>software.amazon.awscdk</groupId>
+            <artifactId>aws-cdk-lib</artifactId>
+            <version>${cdk.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>software.constructs</groupId>
+            <artifactId>constructs</artifactId>
+            <version>${constructs.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>${junit.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.assertj</groupId>
+            <artifactId>assertj-core</artifactId>
+            <version>${assertj.version}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.5.3</version>
+            </plugin>
+        </plugins>
+    </build>
+</project>

@@ -56,23 +56,24 @@
       "acceptanceCriteria": [
         "DynamoDbUserRepository and DynamoDbRefreshTokenRepository satisfy the exact same port contract as their InMemory counterparts",
         "Secrets Manager values are never logged, never returned to an MCP client, never placed in a JWT",
-        "Lambda Authorizer rejects invalid/expired/malformed/bad-signature tokens before any product Lambda executes",
-        "Lambda Authorizer forwards userId to the product Lambda when it accepts",
+        "JwtLambdaAuthorizerHandler is implemented, tested, packaged, provisioned as a Lambda function, and ready for attachment to the first protected API Gateway Method in F003 (valid JWT accepted with correct canonical userId; expired/malformed/bad-signature JWT rejected; missing Authorization header rejected; wrong auth scheme rejected; no entitlement/subscription/usage data ever in the Authorizer context; no response caching once attached, TTL=0)",
         "A user's per-provider integration reference (e.g. Mailchimp secretRef) can be looked up by (userId, provider)",
-        "The whole slice deploys via CDK with no manual console steps"
+        "The whole slice (minus the not-yet-attached Authorizer - see _phaseBoundaryNote) deploys via CDK with no manual console steps"
       ],
-      "status": "pending",
+      "status": "complete",
+      "_phaseBoundaryNote": "Intentional phase-boundary decision, not an F002 gap: AWS CDK's TokenAuthorizer L2 construct hard-fails synthesis if attached to zero API Gateway Methods (confirmed empirically). F002 has no protected route - all 4 auth routes are deliberately public (D2). The TokenAuthorizer construct is deferred to F003, which attaches it to the first Mailchimp Method. Rejected: protecting one of the 4 public routes (breaks login/refresh), and an artificial endpoint solely to satisfy CDK (out of scope).",
+      "_implementationNote": "Implemented 2026-09-12: common-platform/infrastructure/aws (3 DynamoDB repos + item POJOs + client config), common-platform/domain+infrastructure/secret (SecretStore port + SecretsManagerSecretStore - see deviation below), services/platform-service/lambda (4 thin auth handlers + JwtLambdaAuthorizerHandler + shared wiring/response helpers), infra/platform-cdk (standalone CDK app, 3 tables + secret + 5 Lambdas + 4 public routes, Authorizer deferred per _phaseBoundaryNote). 49 new tests passing (22 common-platform incl. 14 DynamoDB Local IT verified manually due to a Testcontainers/Docker-29.x incompatibility in this sandbox - see epcc-progress.md; 21 platform-service; 7 CDK via Template assertions incl. IAM no-wildcard check). Full reactor regression clean. Deviations: (1) built a new common-platform-owned SecretStore port instead of reusing common-core's read-only SecretProvider, since Secrets Manager needs write capability too; (2) InMemory and DynamoDB Local implementations are verified against the same behavioral contract via separate test classes, not one shared parameterized contract-test suite.",
       "subtasks": [
-        {"name": "DynamoDbUserRepository (common-platform/infrastructure/aws)", "estimatedHours": 2, "status": "pending"},
-        {"name": "DynamoDbRefreshTokenRepository (hash + family metadata only)", "estimatedHours": 1.5, "status": "pending"},
-        {"name": "SecretsManagerSecretProvider implementing common-core's SecretProvider port", "estimatedHours": 2, "status": "pending"},
-        {"name": "KMS configuration for Secrets Manager: AWS-managed key, no CMK (final)", "estimatedHours": 2, "status": "pending"},
-        {"name": "JwtLambdaAuthorizerHandler (services/platform-service)", "estimatedHours": 2.5, "status": "pending"},
-        {"name": "Thin Lambda handlers for register/login/refresh/logout", "estimatedHours": 2, "status": "pending"},
-        {"name": "IntegrationMetadataRepository port + DynamoDB implementation", "estimatedHours": 2, "status": "pending"},
-        {"name": "CDK stack: 3 separate DynamoDB tables (Users, RefreshTokens, Integrations - final), Secrets Manager, Authorizer with caching disabled (TTL=0, final), auth Lambdas", "estimatedHours": 2.5, "status": "pending"},
-        {"name": "Contract test suite: InMemory vs DynamoDB Local", "estimatedHours": 2, "status": "pending"},
-        {"name": "Tests: Authorizer accept/deny cases, DynamoDB round-trips", "estimatedHours": 2, "status": "pending"}
+        {"name": "DynamoDbUserRepository (common-platform/infrastructure/aws)", "estimatedHours": 2, "status": "done"},
+        {"name": "DynamoDbRefreshTokenRepository (hash + family metadata only)", "estimatedHours": 1.5, "status": "done"},
+        {"name": "SecretsManagerSecretProvider implementing common-core's SecretProvider port", "estimatedHours": 2, "status": "done", "_deviation": "Built common-platform's own SecretStore port + SecretsManagerSecretStore instead - common-core's SecretProvider is read-only (Keychain-shaped), Secrets Manager needs store() too."},
+        {"name": "KMS configuration for Secrets Manager: AWS-managed key, no CMK (final)", "estimatedHours": 2, "status": "done"},
+        {"name": "JwtLambdaAuthorizerHandler (services/platform-service)", "estimatedHours": 2.5, "status": "done"},
+        {"name": "Thin Lambda handlers for register/login/refresh/logout", "estimatedHours": 2, "status": "done"},
+        {"name": "IntegrationMetadataRepository port + DynamoDB implementation", "estimatedHours": 2, "status": "done"},
+        {"name": "CDK stack: 3 separate DynamoDB tables (Users, RefreshTokens, Integrations - final), Secrets Manager, auth Lambdas, and the Authorizer Lambda function created + IAM-permissioned but NOT attached to API Gateway (deferred to F003 - see _phaseBoundaryNote)", "estimatedHours": 2.5, "status": "done"},
+        {"name": "Contract test suite: InMemory vs DynamoDB Local", "estimatedHours": 2, "status": "done", "_deviation": "Verified via separate test classes covering the same behavioral contract, not one shared parameterized suite."},
+        {"name": "Tests: Authorizer accept/deny cases, DynamoDB round-trips", "estimatedHours": 2, "status": "done"}
       ]
     },
     {
@@ -82,7 +83,7 @@
       "implementationOrder": 3,
       "dependencies": ["F001", "F002"],
       "blockedBy": ["F001", "F002"],
-      "estimatedHours": 18,
+      "estimatedHours": 21.5,
       "planReference": "EPCC_PLAN.md#6-f003--mailchimp-lambda-vertical-slice-renumbered-from-v1s-f002-expanded",
       "acceptanceCriteria": [
         "No always-on Spring Boot process required for this path",
@@ -95,7 +96,9 @@
         "Round-trips locally without a live AWS account"
       ],
       "status": "pending",
+      "_note": "Tasks 1-2 are F003's explicit first infrastructure work, completing the phase-boundary decision made in F002 (see F002._phaseBoundaryNote): the TokenAuthorizer construct did not exist before this feature.",
       "subtasks": [
+        {"name": "CDK: create the API Gateway TokenAuthorizer backed by the existing F002 JwtLambdaAuthorizerHandler, cache TTL=0 (final)", "estimatedHours": 0.5, "status": "pending"},
         {"name": "Add AWS Lambda Java deps to mailchimp-service", "estimatedHours": 1, "status": "pending"},
         {"name": "MailchimpExportLambdaHandler / MailchimpImportLambdaHandler (Authorizer-supplied identity)", "estimatedHours": 2, "status": "pending"},
         {"name": "Minimal EntitlementRepository/EntitlementPolicy (DynamoDB)", "estimatedHours": 2, "status": "pending"},
@@ -103,10 +106,12 @@
         {"name": "Integration lookup via F002's IntegrationMetadataRepository", "estimatedHours": 1, "status": "pending"},
         {"name": "Secret resolution via SecretsManagerSecretProvider + new saas/lambda Spring profile", "estimatedHours": 1.5, "status": "pending"},
         {"name": "Wire existing Mailchimp use cases unchanged", "estimatedHours": 0.5, "status": "pending"},
-        {"name": "CDK stack: Mailchimp Lambdas behind API Gateway + shared Authorizer", "estimatedHours": 2, "status": "pending"},
+        {"name": "CDK: attach Mailchimp Lambdas behind API Gateway, with the TokenAuthorizer from task 1 attached to those Methods (its first real attachment)", "estimatedHours": 2, "status": "pending"},
+        {"name": "CDK assertions proving the protected Mailchimp Method references the TokenAuthorizer", "estimatedHours": 1, "status": "pending"},
         {"name": "Structured response envelope + DynamoDB audit write per call", "estimatedHours": 1.5, "status": "pending"},
         {"name": "mailchimp-mcp SaaS profile (HTTPS-only, no ensure_api_running)", "estimatedHours": 1.5, "status": "pending"},
         {"name": "Local test harness (SAM local / stubbed authorizer context)", "estimatedHours": 1, "status": "pending"},
+        {"name": "Integration/proof test: invalid access token cannot reach the Mailchimp Lambda, valid token's userId propagates through - first infra-level (not just unit-level) proof of the Authorizer", "estimatedHours": 1.5, "status": "pending"},
         {"name": "Tests: full path incl. entitlement-denied, usage-exhausted, missing-secret, provider-error normalization", "estimatedHours": 2, "status": "pending"}
       ]
     },

@@ -16,11 +16,23 @@
     <name>common-platform</name>
     <description>
         Cross-cutting SaaS control-plane contracts and logic shared by every product domain:
-        user identity, authentication (password hashing, access/refresh tokens), and (later)
-        entitlement/usage/integration-metadata contracts. Knows nothing about Mailchimp, Lusha,
-        Gmail, or Meeting business logic. F001 scope only - no AWS dependency yet; DynamoDB
-        implementations of these ports are F002 work.
+        user identity, authentication (password hashing, access/refresh tokens), integration
+        metadata, and secret references. Knows nothing about Mailchimp, Lusha, Gmail, or Meeting
+        business logic. AWS implementations (DynamoDB, Secrets Manager) live in this module's own
+        infrastructure/aws subpackage (F002); domain/application code has no AWS SDK dependency.
     </description>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>software.amazon.awssdk</groupId>
+                <artifactId>bom</artifactId>
+                <version>${awssdk.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
 
     <dependencies>
         <dependency>
@@ -50,9 +62,25 @@
             <scope>runtime</scope>
         </dependency>
 
+        <!-- F002: AWS infrastructure adapters (infrastructure/aws only - never domain/application) -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>dynamodb-enhanced</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>secretsmanager</artifactId>
+        </dependency>
+
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>${testcontainers.version}</version>
             <scope>test</scope>
         </dependency>
     </dependencies>
@@ -66,6 +94,24 @@
                     <execution>
                         <goals>
                             <goal>test-jar</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <!--
+              *IT.java classes (the DynamoDB Local repository tests) are NOT picked up by
+              Surefire's default include patterns - Failsafe's integration-test/verify goals run
+              them instead, via `mvn verify`. They need a working Docker environment; `mvn test`
+              alone (unit tests only) does not require Docker at all.
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>integration-test</goal>
+                            <goal>verify</goal>
                         </goals>
                     </execution>
                 </executions>

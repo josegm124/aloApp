@@ -15,10 +15,10 @@
     <packaging>jar</packaging>
     <name>platform-service</name>
     <description>
-        SaaS auth foundation (F001): register/login/refresh/logout over common-platform's domain
-        and application logic. AWS-free as of F001 - no production UserRepository/
-        RefreshTokenRepository bean is wired yet, since the DynamoDB implementations are F002
-        scope. Not yet deployable end-to-end; this module's own tests cover its HTTP layer.
+        SaaS auth foundation over common-platform's domain and application logic. Runs two ways:
+        as a Spring Boot app locally (register/login/refresh/logout REST API, F001), and as thin
+        AWS Lambda handlers reusing the exact same F001 use cases (com.cead.platform.lambda, F002) -
+        no auth business logic is duplicated between the two paths.
     </description>
 
     <dependencies>
@@ -41,9 +41,29 @@
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
 
+        <!-- F002: thin Lambda handlers (com.cead.platform.lambda) - no Spring container there. -->
+        <dependency>
+            <groupId>com.amazonaws</groupId>
+            <artifactId>aws-lambda-java-core</artifactId>
+            <version>1.4.0</version>
+        </dependency>
+        <dependency>
+            <groupId>com.amazonaws</groupId>
+            <artifactId>aws-lambda-java-events</artifactId>
+            <version>3.16.1</version>
+        </dependency>
+
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- InMemoryUserRepository/InMemoryRefreshTokenRepository test doubles, for Lambda handler tests. -->
+        <dependency>
+            <groupId>com.cead</groupId>
+            <artifactId>common-platform</artifactId>
+            <version>${project.version}</version>
+            <type>test-jar</type>
             <scope>test</scope>
         </dependency>
     </dependencies>
@@ -53,6 +73,40 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+            <!--
+              Lambda deployment artifact for com.cead.platform.lambda.* (F002): a self-contained
+              uber-jar, separate from the Spring Boot repackaged jar above, which CDK's
+              Code.fromAsset points at. Real deployment also needs `services/platform-service`
+              built (mvn package) before infra/platform-cdk's own tests run - it references this
+              jar by path; see infra/platform-cdk's README.
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-shade-plugin</artifactId>
+                <version>3.6.2</version>
+                <executions>
+                    <execution>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>shade</goal>
+                        </goals>
+                        <configuration>
+                            <shadedClassifierName>aws</shadedClassifierName>
+                            <shadedArtifactAttached>true</shadedArtifactAttached>
+                            <filters>
+                                <filter>
+                                    <artifact>*:*</artifact>
+                                    <excludes>
+                                        <exclude>META-INF/*.SF</exclude>
+                                        <exclude>META-INF/*.DSA</exclude>
+                                        <exclude>META-INF/*.RSA</exclude>
+                                    </excludes>
+                                </filter>
+                            </filters>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

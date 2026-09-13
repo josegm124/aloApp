@@ -1,0 +1,58 @@
+package com.cead.platform.lambda;
+
+import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyResponseEvent;
+import com.cead.platform.api.dto.PlatformErrorResponse;
+import com.cead.platform.domain.token.InvalidAccessTokenException;
+import com.cead.platform.domain.token.InvalidRefreshTokenException;
+import com.cead.platform.domain.user.DuplicateEmailException;
+import com.cead.platform.domain.user.InvalidCredentialsException;
+import java.util.Map;
+
+/** Mirrors {@code PlatformExceptionHandler}'s HTTP status/code mapping for the Lambda proxy path. */
+final class LambdaResponses {
+
+    private LambdaResponses() {}
+
+    static APIGatewayProxyResponseEvent ok(Object body) {
+        return json(200, body);
+    }
+
+    static APIGatewayProxyResponseEvent created(Object body) {
+        return json(201, body);
+    }
+
+    static APIGatewayProxyResponseEvent noContent() {
+        return new APIGatewayProxyResponseEvent().withStatusCode(204);
+    }
+
+    static APIGatewayProxyResponseEvent error(int status, String code, String message) {
+        return json(status, new PlatformErrorResponse(code, message));
+    }
+
+    static APIGatewayProxyResponseEvent mapException(RuntimeException e) {
+        if (e instanceof DuplicateEmailException) {
+            return error(409, "DUPLICATE_EMAIL", e.getMessage());
+        }
+        if (e instanceof InvalidCredentialsException) {
+            return error(401, "INVALID_CREDENTIALS", e.getMessage());
+        }
+        if (e instanceof InvalidAccessTokenException ex) {
+            return error(401, "INVALID_ACCESS_TOKEN_" + ex.reason(), e.getMessage());
+        }
+        if (e instanceof InvalidRefreshTokenException ex) {
+            return error(401, "INVALID_REFRESH_TOKEN_" + ex.reason(), e.getMessage());
+        }
+        return error(400, "VALIDATION_ERROR", "Request could not be processed.");
+    }
+
+    private static APIGatewayProxyResponseEvent json(int status, Object body) {
+        try {
+            return new APIGatewayProxyResponseEvent()
+                    .withStatusCode(status)
+                    .withHeaders(Map.of("Content-Type", "application/json"))
+                    .withBody(LambdaJson.MAPPER.writeValueAsString(body));
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to serialize Lambda response", e);
+        }
+    }
+}
