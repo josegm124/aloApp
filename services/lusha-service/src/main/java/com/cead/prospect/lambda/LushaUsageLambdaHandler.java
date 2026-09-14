@@ -39,7 +39,7 @@ public class LushaUsageLambdaHandler implements RequestHandler<APIGatewayProxyRe
                 LushaLambdaContext.bean(GetLushaCreditUsageUseCase.class),
                 LushaLambdaContext.bean(EntitlementChecker.class),
                 LushaLambdaContext.bean(AuditRepository.class),
-                LushaLambdaContext.bean(Clock.class));
+                LushaLambdaContext.bean("platformClock", Clock.class));
     }
 
     LushaUsageLambdaHandler(

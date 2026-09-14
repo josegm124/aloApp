@@ -111,6 +111,22 @@
                     </execution>
                 </executions>
             </plugin>
+            <!-- Regression guard (LambdaAwsArtifactPackagingIT) - see that test's javadoc: this
+                 module isn't affected by the BOOT-INF bug today, but this catches it immediately
+                 if that ever changes. Runs at `mvn verify`, after the AWS jar it inspects exists. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <version>3.5.3</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>integration-test</goal>
+                            <goal>verify</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
         </plugins>
     </build>
 </project>

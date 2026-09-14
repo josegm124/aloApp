@@ -37,7 +37,7 @@ public class LushaRevealQuoteLambdaHandler implements RequestHandler<APIGatewayP
                 LushaLambdaContext.bean(QuoteContactRevealUseCase.class),
                 LushaLambdaContext.bean(EntitlementChecker.class),
                 LushaLambdaContext.bean(AuditRepository.class),
-                LushaLambdaContext.bean(Clock.class));
+                LushaLambdaContext.bean("platformClock", Clock.class));
     }
 
     LushaRevealQuoteLambdaHandler(

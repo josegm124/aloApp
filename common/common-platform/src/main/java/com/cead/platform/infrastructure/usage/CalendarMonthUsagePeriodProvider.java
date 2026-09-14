@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
 /**
@@ -30,7 +31,16 @@ public class CalendarMonthUsagePeriodProvider implements UsagePeriodProvider {
 
     private final Clock clock;
 
-    public CalendarMonthUsagePeriodProvider(Clock clock) {
+    /**
+     * Explicitly {@code platformClock} (UTC), never the ambient JVM-default-zone {@code clock}
+     * common-core also defines: billing-period boundaries must be identical regardless of the
+     * host's timezone. In any context where both beans are present (any *LambdaContext that also
+     * loads common-core, e.g. for export-file-naming), an unqualified {@code Clock} parameter
+     * named {@code clock} silently autowires to the bean of the same name - the wrong one here -
+     * via Spring's by-name tiebreak for ambiguous by-type matches, without ever throwing. Found by
+     * inspecting the actual injected instance in a real Lambda context, not by inspection alone.
+     */
+    public CalendarMonthUsagePeriodProvider(@Qualifier("platformClock") Clock clock) {
         this.clock = clock;
     }
 

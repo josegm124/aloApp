@@ -63,6 +63,19 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.5.3</version>
             </plugin>
+            <!--
+                Lets `cdk.json`'s "app" command ("mvn -e -q compile exec:java") invoke
+                PlatformCdkApp without a separate packaging step - the standard wiring for a
+                CDK Java app driven by the CDK CLI. Does not affect `mvn test`/`mvn install`.
+            -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <version>3.5.0</version>
+                <configuration>
+                    <mainClass>com.cead.platform.infra.PlatformCdkApp</mainClass>
+                </configuration>
+            </plugin>
         </plugins>
     </build>
 </project>

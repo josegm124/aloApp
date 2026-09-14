@@ -11,6 +11,10 @@ node_modules/
 mcp/*/logs/
 dist/
 *.tsbuildinfo
+# CDK CLI synthesis output (infra/platform-cdk) - regenerated locally, never committed.
+cdk.out/
+# cdk deploy --outputs-file - regenerated every deploy, not a secret but not source either.
+infra/platform-cdk/cdk-outputs.json
 # Meeting Knowledge Assistant secrets - plain env vars, unlike mailchimp/lusha's Keychain adapter
 .env
 .env.local

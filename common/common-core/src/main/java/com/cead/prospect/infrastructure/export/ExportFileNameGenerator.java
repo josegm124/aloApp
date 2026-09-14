@@ -6,6 +6,7 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
 /**
@@ -33,7 +34,16 @@ public class ExportFileNameGenerator {
 
     private final Clock clock;
 
-    public ExportFileNameGenerator(Clock clock) {
+    /**
+     * Explicitly this module's own {@code clock} (JVM-default-zone), never common-platform's
+     * {@code platformClock} (UTC): file names should read in whoever's running this tool's own
+     * local time, not UTC. In a context where both beans are present (a product *LambdaContext
+     * that also loads common-platform's AWS/entitlement/usage beans), this already resolved to the
+     * right bean via Spring's by-name tiebreak on the matching {@code clock} parameter name - this
+     * qualifier makes that explicit instead of relying on the parameter happening to be named
+     * identically to the bean.
+     */
+    public ExportFileNameGenerator(@Qualifier("clock") Clock clock) {
         this.clock = clock;
     }
 

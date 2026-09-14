@@ -43,7 +43,7 @@ public class MailchimpImportLambdaHandler
                 MailchimpLambdaContext.bean(EntitlementChecker.class),
                 MailchimpLambdaContext.bean(UsageChecker.class),
                 MailchimpLambdaContext.bean(AuditRepository.class),
-                MailchimpLambdaContext.bean(Clock.class));
+                MailchimpLambdaContext.bean("platformClock", Clock.class));
     }
 
     MailchimpImportLambdaHandler(

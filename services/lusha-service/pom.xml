@@ -81,12 +81,17 @@
 
     <build>
         <plugins>
-            <plugin>
-                <groupId>org.springframework.boot</groupId>
-                <artifactId>spring-boot-maven-plugin</artifactId>
-            </plugin>
             <!-- Lambda deployment artifact for com.cead.prospect.lambda.* (F005), separate from the
-                 Spring Boot repackaged jar above - mirrors mailchimp-service's F003 setup. -->
+                 Spring Boot repackaged jar below - mirrors mailchimp-service's F003 setup.
+
+                 MUST be declared (and therefore execute) before spring-boot-maven-plugin below:
+                 both bind to the package phase, and within one phase Maven runs same-phase plugins
+                 in POM declaration order. If spring-boot-maven-plugin's repackage ran first
+                 instead, shade would merge that already-repackaged Spring Boot jar, silently
+                 nesting every handler class under BOOT-INF/classes/ - invisible to AWS Lambda's
+                 plain classloader, producing a runtime ClassNotFoundException on every invocation
+                 (found via this project's first real deployment, not caught by any test - see
+                 infra/platform-cdk/README.md). -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>
@@ -111,6 +116,25 @@
                                 </filter>
                             </filters>
                         </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+            <!-- Regression guard (LambdaAwsArtifactPackagingIT) for the BOOT-INF nesting bug above -
+                 runs at `mvn verify`, after the AWS jar this IT inspects has been built. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <version>3.5.3</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>integration-test</goal>
+                            <goal>verify</goal>
+                        </goals>
                     </execution>
                 </executions>
             </plugin>

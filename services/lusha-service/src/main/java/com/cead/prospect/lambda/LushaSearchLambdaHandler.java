@@ -44,7 +44,7 @@ public class LushaSearchLambdaHandler implements RequestHandler<APIGatewayProxyR
                 LushaLambdaContext.bean(EntitlementChecker.class),
                 LushaLambdaContext.bean(UsageChecker.class),
                 LushaLambdaContext.bean(AuditRepository.class),
-                LushaLambdaContext.bean(Clock.class));
+                LushaLambdaContext.bean("platformClock", Clock.class));
     }
 
     LushaSearchLambdaHandler(

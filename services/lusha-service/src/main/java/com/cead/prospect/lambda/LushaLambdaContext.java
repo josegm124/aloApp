@@ -45,7 +45,11 @@ final class LushaLambdaContext {
             context =
                     new SpringApplicationBuilder(LushaServiceApplication.class, PlatformBeansConfig.class)
                             .web(WebApplicationType.NONE)
-                            .profiles("saas")
+                            // "lambda" activates logback-spring.xml's console-only appenders - see
+                            // that file's comment. AWS Lambda's filesystem is read-only outside
+                            // /tmp; the local-mode file appenders fail to open there and Spring
+                            // Boot treats that as fatal, aborting the whole cold start.
+                            .profiles("saas", "lambda")
                             .run();
         }
         return context;
@@ -53,5 +57,15 @@ final class LushaLambdaContext {
 
     static <T> T bean(Class<T> type) {
         return get().getBean(type);
+    }
+
+    /**
+     * For the one type with more than one bean in this context - {@link java.time.Clock}, common-
+     * core's JVM-default-zone {@code clock} alongside common-platform's UTC {@code platformClock} -
+     * an unqualified {@link #bean(Class)} throws {@code NoUniqueBeanDefinitionException}. Callers
+     * that need {@code Clock} must go through here and name the bean explicitly.
+     */
+    static <T> T bean(String name, Class<T> type) {
+        return get().getBean(name, type);
     }
 }

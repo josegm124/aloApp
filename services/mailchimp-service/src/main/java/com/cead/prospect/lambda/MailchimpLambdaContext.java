@@ -62,12 +62,17 @@ final class MailchimpLambdaContext {
             context =
                     new SpringApplicationBuilder(MailchimpServiceApplication.class, PlatformBeansConfig.class)
                             .web(WebApplicationType.NONE)
-                            .profiles("saas")
+                            // "lambda" activates logback-spring.xml's console-only appenders - see
+                            // that file's comment. Previously this redirected app.logging.directory
+                            // to /tmp instead, which avoided the crash but still wrote log files
+                            // inside the Lambda; CloudWatch already captures stdout, so console-only
+                            // is now used and that property is gone - no file, not even in /tmp.
+                            .profiles("saas", "lambda")
                             .properties(
-                                    // Lambda's only writable filesystem is /tmp - see F003 §11 (the
-                                    // filesystem rule) for why this is not a cross-product handoff path.
+                                    // Exported .xlsx files still need a real writable path - /tmp is
+                                    // Lambda's only one. See F003 §11 (the filesystem rule) for why
+                                    // this is not a cross-product handoff path. Unrelated to logging.
                                     "app.export.base-directory=/tmp/prospect-automation",
-                                    "app.logging.directory=/tmp/prospect-automation/logs",
                                     // The daily scheduler is meaningless inside a Lambda's frozen/thawed
                                     // execution model - never let it register here.
                                     "app.scheduler.mailchimp.enabled=false")
@@ -78,5 +83,17 @@ final class MailchimpLambdaContext {
 
     static <T> T bean(Class<T> type) {
         return get().getBean(type);
+    }
+
+    /**
+     * For the one type with more than one bean in this context - {@link java.time.Clock},
+     * common-core's JVM-default-zone {@code clock} (used for local export file naming, still
+     * reachable here since this Lambda reuses every existing Mailchimp bean unchanged) alongside
+     * common-platform's UTC {@code platformClock} - an unqualified {@link #bean(Class)} throws
+     * {@code NoUniqueBeanDefinitionException}. Callers that need {@code Clock} must go through
+     * here and name the bean explicitly.
+     */
+    static <T> T bean(String name, Class<T> type) {
+        return get().getBean(name, type);
     }
 }

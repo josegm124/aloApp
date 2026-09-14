@@ -11,6 +11,7 @@ import com.cead.prospect.domain.model.mailchimp.RecipientActivity;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
 /**
@@ -39,7 +40,16 @@ public class MailchimpExportDocumentFactory {
 
     private final java.time.Clock clock;
 
-    public MailchimpExportDocumentFactory(java.time.Clock clock) {
+    /**
+     * Explicitly common-core's own {@code clock} (JVM-default-zone), never common-platform's
+     * {@code platformClock} (UTC): the generated-date stamped into a document should read in
+     * whoever's running this tool's own local time. In a context where both beans are present (a
+     * product *LambdaContext that also loads common-platform's AWS/entitlement/usage beans), this
+     * already resolved to the right bean via Spring's by-name tiebreak on the matching {@code
+     * clock} parameter name - this qualifier makes that explicit instead of relying on the
+     * parameter happening to be named identically to the bean.
+     */
+    public MailchimpExportDocumentFactory(@Qualifier("clock") java.time.Clock clock) {
         this.clock = clock;
     }
 

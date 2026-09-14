@@ -1,0 +1,13 @@
+{
+  "name": "stage3-mcp-smoke",
+  "version": "1.0.0",
+  "description": "Stage 3 MCP transport-layer smoke test: spawns lusha-mcp/mailchimp-mcp/gmail-mcp as real stdio MCP servers in ALOAPP_MODE=saas against a live deployed aloApp API, using a real @modelcontextprotocol/sdk Client (no mocks) - MCP client -> MCP adapter -> aloApp auth/session -> API Gateway -> Authorizer -> entitlement -> product Lambda. Not published, run manually or from the repo's own scripts.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "smoke": "node run.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0"
+  }
+}

@@ -137,10 +137,10 @@ public class PlatformStack extends Stack {
         mailchimpEnv.put("APP_PLATFORM_AWS_CATALOG_ENTITLEMENTS_TABLE_NAME", entitlementsTable.getTableName());
         mailchimpEnv.put("APP_PLATFORM_AWS_CATALOG_USAGE_TABLE_NAME", usageTable.getTableName());
         mailchimpEnv.put("APP_PLATFORM_AWS_CATALOG_AUDIT_TABLE_NAME", auditTable.getTableName());
-        // MAILCHIMP_MONTHLY_REQUEST_LIMIT is deliberately NOT set here: the real number is an
-        // unresolved product/commercial decision (see F003 completion report). EnvUsageLimitProvider
-        // fails fast with a clear error until an operator configures this Lambda's environment
-        // directly - never a default this stack invents.
+        // Stage 2 (2026-09-14): the usage-policy decision closed in EPCC_PLAN.md §11
+        // (MAILCHIMP_MONTHLY_REQUEST_LIMIT=500) is now materialized here as IaC, replacing the
+        // prior manual post-deploy configuration step - not a new decision, just no longer deferred.
+        mailchimpEnv.put("MAILCHIMP_MONTHLY_REQUEST_LIMIT", "500");
 
         Function mailchimpExportFn =
                 mailchimpLambda("MailchimpExportFunction", "MailchimpExportLambdaHandler", mailchimpEnv);
@@ -184,9 +184,9 @@ public class PlatformStack extends Stack {
         gmailEnv.put(
                 "APP_GMAIL_AWS_REDIRECT_URI",
                 "https://" + api.getRestApiId() + ".execute-api." + getRegion() + ".amazonaws.com/prod/gmail/oauth/callback");
-        // GMAIL_MONTHLY_REQUEST_LIMIT is deliberately NOT set here, for the same reason as
-        // Mailchimp's: the real number is an unresolved product/commercial decision (see F004
-        // completion report). EnvUsageLimitProvider fails fast rather than inventing one.
+        // Stage 2 (2026-09-14): closed usage-policy decision (GMAIL_MONTHLY_REQUEST_LIMIT=2000),
+        // same as Mailchimp's above - materialized as IaC, not a new decision.
+        gmailEnv.put("GMAIL_MONTHLY_REQUEST_LIMIT", "2000");
 
         Function gmailAccountsFn = gmailLambda("GmailAccountsFunction", "ListConnectedAccountsLambdaHandler", gmailEnv, 30);
         Function gmailMessagesFn = gmailLambda("GmailMessagesFunction", "ListEmailsLambdaHandler", gmailEnv, 60);
@@ -292,11 +292,12 @@ public class PlatformStack extends Stack {
         lushaEnv.put("APP_PLATFORM_AWS_CATALOG_ENTITLEMENTS_TABLE_NAME", entitlementsTable.getTableName());
         lushaEnv.put("APP_PLATFORM_AWS_CATALOG_USAGE_TABLE_NAME", usageTable.getTableName());
         lushaEnv.put("APP_PLATFORM_AWS_CATALOG_AUDIT_TABLE_NAME", auditTable.getTableName());
-        // LUSHA_MONTHLY_REQUEST_LIMIT is deliberately NOT set here, per §11's closure
-        // (LUSHA_MONTHLY_REQUEST_LIMIT=1000) being an aloApp business decision, not a stack default -
-        // EnvUsageLimitProvider fails fast rather than inventing one, same as Mailchimp/Gmail.
-        // app.lusha.account-usage-path is also left unset here - LushaProperties' own
+        // Stage 2 (2026-09-14): closed usage-policy decision (LUSHA_MONTHLY_REQUEST_LIMIT=1000),
+        // same as Mailchimp's/Gmail's above - materialized as IaC, not a new decision.
+        lushaEnv.put("LUSHA_MONTHLY_REQUEST_LIMIT", "1000");
+        // app.lusha.account-usage-path is still left unset here - LushaProperties' own
         // NON-AUTHORITATIVE default applies until the real route is confirmed (see F005 planning).
+        // Unrelated to the request-count limit above; not part of this stage's closed decision.
 
         Function lushaUsageFn = lushaLambda("LushaUsageFunction", "LushaUsageLambdaHandler", lushaEnv, 30);
         Function lushaSearchFn = lushaLambda("LushaSearchFunction", "LushaSearchLambdaHandler", lushaEnv, 60);

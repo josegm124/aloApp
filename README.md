@@ -1,12 +1,26 @@
 # aloApp
 
-**SaaS status (2026-09-13):** F001–F005 core backend and Stage 1 production MCP/shared auth are
-complete in the working tree; live AWS/provider verification remains pending. Start with
-[EPCC_PLAN.md §15](EPCC_PLAN.md#15-stage-1--production-mcp-and-shared-aloapp-sessions--complete--frozen)
-and [shared MCP sessions](mcp/shared/README.md) for current SaaS configuration. Each independently
-launched MCP configuration requires its own F001 login/token family and stable session identity.
-The local-domain orientation below predates the SaaS additions. No AWS bootstrap/deploy has
-been authorized or performed as part of Stage 1.
+**SaaS status (2026-09-14):** F001–F005 core backend, Stage 1 production MCP/shared auth, Stage 2
+AWS deployment, and Stage 3 backend/authorization/MCP flow verification are all COMPLETE / FROZEN.
+`AloAppPlatformStack` is deployed and live (account 830814652644, us-east-1) - 18 Lambdas, 7
+DynamoDB tables, 2 Secrets Manager secrets, 1 API Gateway REST API with a TOKEN authorizer. Auth is
+verified end-to-end against the live API (register/login/JWT issuance/refresh-token persistence),
+and the full MCP client → adapter → auth/session → API Gateway → Authorizer → entitlement → Lambda
+path is verified end-to-end for Lusha, Mailchimp, and Gmail using a real (no-mocks)
+`@modelcontextprotocol/sdk` client against the live deployment. See
+[EPCC_PLAN.md §15](EPCC_PLAN.md#15-stage-1--production-mcp-and-shared-aloapp-sessions--complete--frozen),
+[§16](EPCC_PLAN.md#16-stage-2--aws-dev-deployment--stage_2_status--complete--frozen), and
+[§17](EPCC_PLAN.md#17-stage-3--backendauthorizationmcp-flow-verification--stage_3_status--complete--frozen)
+and [shared MCP sessions](mcp/shared/README.md) for details. Each independently launched MCP
+configuration requires its own F001 login/token family and stable session identity. The
+local-domain orientation below predates the SaaS additions.
+
+**Open, not a Stage 3 gap:** `aloapp/platform/google-oauth-client` remains a placeholder - a real
+Google Cloud OAuth client has not been provisioned, so live Gmail E2E against the real provider is
+blocked pending that. Real-provider validation for all three products (real Mailchimp account, real
+Lusha credits, real Google OAuth/Gmail inbox) is deliberately deferred to the production acceptance
+test, not part of Stage 3. See [`infra/platform-cdk/README.md`](infra/platform-cdk/README.md) for
+exact status.
 
 Four independent product domains, each split into single-responsibility modules with its own
 MCP adapter, so any one can be deployed, versioned, and driven by an LLM/MCP client on its own:

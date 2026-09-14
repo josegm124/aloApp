@@ -16,6 +16,7 @@ import com.cead.prospect.domain.execution.Operation;
 import com.cead.prospect.domain.model.mailchimp.RecipientActivity;
 import com.cead.prospect.exception.ErrorCode;
 import com.cead.prospect.exception.ExternalApiException;
+import com.cead.prospect.exception.ProspectAutomationException;
 import com.cead.prospect.exception.ResourceNotFoundException;
 import com.cead.prospect.exception.ValidationException;
 import com.cead.prospect.infrastructure.export.ExcelExportService;
@@ -358,5 +359,33 @@ class ExportMailchimpCampaignsUseCaseTest {
         assertThat(result.files()).hasSize(1);
         assertThat(result.files().get(0).file().fileName())
                 .isEqualTo("mailchimp_campaign_abc123_one_2026-08-19T151530.xlsx");
+    }
+
+    // -------------------------------------------------------------------------------------------
+    // Async-boundary exception identity (Stage 3 regression): a per-campaign worker task runs on
+    // its own thread (see processCampaignsConcurrently); drain() must unwrap ExecutionException
+    // and preserve a known domain exception (ProspectAutomationException, e.g. ExternalApiException
+    // above and CAMPAIGN_NOT_FOUND below) rather than genericizing it - but a genuinely unexpected,
+    // non-domain failure must still surface as INTERNAL_ERROR, not be reinterpreted as anything
+    // more specific. Without this second half, a real bug elsewhere in a worker task would get
+    // silently mislabeled instead of surfacing as the unexpected failure it actually is.
+    // -------------------------------------------------------------------------------------------
+    @Test
+    @DisplayName("a genuinely unexpected (non-domain) worker-thread failure surfaces as INTERNAL_ERROR, not a specific domain code")
+    void unexpectedNonDomainWorkerFailureBecomesInternalError() {
+        StubMailchimpClient client = new StubMailchimpClient().withSentCampaign("c1", "First");
+        client.withFailingReport("c1", new IllegalStateException("some invariant this test intentionally breaks"));
+
+        assertThatThrownBy(
+                        () ->
+                                useCaseFor(client)
+                                        .execute(
+                                                new MailchimpExportCommand(
+                                                        "c1", DeduplicationField.NONE, false, null,
+                                                        null, null, null,
+                                                        Operation.MAILCHIMP_SINGLE_CAMPAIGN_EXPORT)))
+                .isInstanceOf(ProspectAutomationException.class)
+                .extracting(e -> ((ProspectAutomationException) e).errorCode())
+                .isEqualTo(ErrorCode.INTERNAL_ERROR);
     }
 }

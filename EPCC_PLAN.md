@@ -1091,3 +1091,241 @@ portal/dashboard. MCP requests setupUrl; the user supplies Mailchimp/Lusha crede
 to aloApp in a browser, never through the LLM/MCP. A short-lived single-use random bearer token
 T is bound to userId + provider, only SHA-256(T) is stored in DynamoDB, it is consumed on success
 or failure, and raw T never enters logs/audit. No Stage 4 code was added.
+
+## 16. Stage 2 — AWS dev deployment — STAGE_2_STATUS = COMPLETE / FROZEN
+
+CDK code: ready (unchanged since F005). CLI wiring: ready (`cdk.json` + `exec-maven-plugin`,
+added below). Local synth: verified. Runbook: ready. Bootstrap: pending authorization. Deploy:
+pending authorization. Real AWS resources created by this stage: none. Stage 2 as a whole is not
+COMPLETE - bootstrap and deploy, both part of `_stage2`, remain unexecuted - it is
+READY_FOR_DEPLOYMENT pending that separate authorization.
+
+Stage 2 has no formal `acceptanceCriteria` array in `epcc-features.json` (unlike F001-F005) - only
+the small `_stage2` status object referenced from Stage 1's closing paragraph above. Given this
+session's explicit, unconditional instruction not to run any AWS-mutating operation, "implementing
+Stage 2" was scoped to the only work that is both real and safe to do without that authorization:
+making this repo's CDK app actually invocable by the CDK CLI, and writing down the deployment
+sequence - not bootstrap or deploy themselves.
+
+**Investigated first, confirmed against disk (not assumed from `98a9f0e`'s file list):**
+`PlatformStack.java`/`PlatformCdkApp.java`/`pom.xml` are byte-for-byte what F005 left - 18 Lambda
+functions, 7 DynamoDB tables, 2 Secrets Manager secrets, 1 TOKEN authorizer, 12 protected + 5
+public routes. `infra/platform-cdk` remains deliberately outside the root Maven reactor. No
+`cdk.json` existed anywhere in the repo before this stage.
+
+**Added:**
+- `infra/platform-cdk/cdk.json` - `{"app": "mvn -e -q compile exec:java"}`, deliberately minimal
+  (no feature-flag `context` block, to avoid changing anything `PlatformStackTest` already asserts).
+- `exec-maven-plugin` in `infra/platform-cdk/pom.xml`, pointed at `PlatformCdkApp`, so that command
+  actually runs.
+- `cdk.out/` added to the repo's `.gitignore`.
+- `infra/platform-cdk/README.md` - a deployment runbook: prerequisites (building each service's
+  `-aws.jar`), the bootstrap/deploy commands (recorded, not executed), and the manual post-deploy
+  configuration steps (JWT signing key, Google OAuth client secret, three usage-limit env vars,
+  Mailchimp audience-defaults, entitlement seeding) that were already documented in code as
+  deliberate placeholders, not gaps this stage invented values for.
+
+**CDK CLI version - CLOSED:** the CDK CLI npm package (`aws-cdk`) does not share version numbers
+with the `aws-cdk-lib` Java library this module depends on. `aws-cdk-lib@2.199.0` (the pinned,
+correct library version) exists; `aws-cdk@2.199.0` (the CLI) does not - the CLI was already past
+`2.1017.0` on the date the library hit `2.199.0`, and is at `2.1141.x` now. Earlier planning's
+"CDK CLI aws-cdk 2.199.0" conflated the two. Approved decision: `aws-cdk-lib` stays at `2.199.0`;
+**AWS CDK CLI `2.1141.0`** is the version to use for all infrastructure operations (bootstrap,
+deploy, synth via the CLI) - AWS documents that a newer CDK Toolkit is compatible with supported
+older `aws-cdk-lib` versions. See `infra/platform-cdk/README.md`.
+
+**Verification:** `mvn -pl infra/platform-cdk test` - 9/9 passing, no regression. Running the exact
+command `cdk.json` declares (`mvn -e -q compile exec:java`) synthesizes `AloAppPlatformStack`
+correctly with no CDK CLI installed and no AWS calls - the resulting template has the same 18
+Lambdas/7 tables/2 secrets/1 authorizer `PlatformStackTest` independently asserts. A local sandbox
+`/tmp` quota issue (unrelated to any code here) required pointing `TMPDIR` at real disk to run the
+Maven test suite; documented in the runbook as a machine-local workaround, not a repo change.
+
+**Not done / remains exactly as before:** `cdk bootstrap` and `cdk deploy` were NOT run. AWS
+account 830814652644 was touched only by the read-only identity/bootstrap-status checks already
+performed earlier (`sts get-caller-identity`, `cloudformation describe-stacks`,
+`ssm get-parameter`) - no create/modify call was made. The three usage-limit env vars, Mailchimp
+audience-defaults, and the hardcoded API Gateway `"prod"` stage name were left untouched - each is
+a pre-existing, deliberate design decision documented in `PlatformStack.java`'s own comments, not a
+Stage 2 gap.
+
+**Update (2026-09-14) - usage-limit env vars closed, no longer manual:** after AWS bootstrap
+succeeded (below), the user approved wiring the three usage-limit env vars directly into
+`PlatformStack.java` as IaC (`MAILCHIMP_MONTHLY_REQUEST_LIMIT=500`, `GMAIL_MONTHLY_REQUEST_LIMIT=2000`,
+`LUSHA_MONTHLY_REQUEST_LIMIT=1000`), since the values themselves were already a closed business
+decision (§11) - this materializes that decision, it does not reopen it. `mvn -pl infra/platform-cdk
+test` (9/9, no regression) and `npx aws-cdk@2.1141.0 synth` were re-verified after the change.
+Every prior reference in this section to these three env vars as requiring "manual post-deploy
+configuration" is superseded by this update. Mailchimp audience-defaults and the `"prod"` stage
+name remain untouched and still require the same manual/deferred handling described above.
+
+**Closure (2026-09-14) — STAGE_2_STATUS = COMPLETE / FROZEN.** Everything above this point in §16
+was preparation; this closes the stage. In order:
+
+1. **Bootstrap executed** (user-authorized): `cdk bootstrap aws://830814652644/us-east-1` -
+   `CDKToolkit` CREATE_COMPLETE, 11 resources, read-only-verified.
+2. **First deploy executed** (user-authorized): `AloAppPlatformStack` CREATE_COMPLETE - 18
+   Lambdas, 7 DynamoDB tables, 2 Secrets Manager secrets (placeholders), 1 API Gateway REST API +
+   TOKEN authorizer, 19 IAM roles - all read-only-verified against the live account.
+3. **JWT signing key real value loaded** (A2): a fresh 256-bit key generated and loaded via
+   `put-secret-value`, never logged/printed/persisted to a file. `google-oauth-client` deliberately
+   left as CDK's placeholder.
+4. **Real E2E auth validation found a genuine defect**: `POST /auth/register` and `/auth/login`
+   both returned `502`, CloudWatch showed `ClassNotFoundException` on every invocation - the
+   `-aws.jar` for platform-service/mailchimp-service/lusha-service nested every class under
+   `BOOT-INF/classes/` (a Spring-Boot-repackaged jar, not a flat shaded one) because
+   `maven-shade-plugin` was declared after `spring-boot-maven-plugin` in those three poms, so shade
+   merged the already-repackaged jar instead of the plain compiled classes. `gmail-service` had no
+   `spring-boot-maven-plugin` and was already correct. **AWS_LAMBDA_PACKAGING = FIXED_AND_RUNTIME_
+   VERIFIED**: reordered the two plugin declarations in the three affected poms (no logic, handler,
+   or route changes); added `LambdaAwsArtifactPackagingIT` (Failsafe, `mvn verify`) to all four
+   services as a permanent regression guard against BOOT-INF nesting recurring.
+5. **Redeploy executed** (user-authorized, `cdk diff` reviewed first - only `Code.S3Key` changes
+   on the 18 Lambdas, no other resource/IAM change, exactly as expected): `AloAppPlatformStack`
+   UPDATE_COMPLETE, same StackId, same resource counts, new `CodeSha256`/`LastModified` confirmed
+   on the affected Lambdas. The JWT signing key's real `AWSCURRENT` version was untouched by the
+   redeploy (still the A2 value, not reset to a CDK placeholder).
+6. **Real E2E auth validation, re-run after the redeploy — PASS**: register (201), login rejects
+   a wrong password (401, no data leak) and accepts the right one (200, valid HS256 JWT), DynamoDB
+   confirms exactly one user with a bcrypt `passwordHash` (not plaintext) and exactly one
+   refresh-token row whose `tokenHash` does not equal the raw token, CloudWatch shows no errors.
+   This is Stage 2's core technical objective - a real deployment with functional auth - met with
+   actual runtime evidence, not just synth/unit tests.
+
+**Deliberately still open, not a Stage 2 gap:** `GOOGLE_OAUTH_STATUS = PLACEHOLDER` -
+`aloapp/platform/google-oauth-client` was never populated with a real Google Cloud OAuth client
+(requires the user to provision one outside this session, per A3). This was already decided as a
+Gmail-only, Stage-3-scoped dependency, not a Stage 2 deployment blocker.
+**`GMAIL_REAL_E2E = BLOCKED_PENDING_GOOGLE_OAUTH_CLIENT`**, carried forward explicitly into Stage 3.
+Entitlements remain unseeded (no product access granted to any user yet) - also carried into
+Stage 3, not created here.
+
+## 17. Stage 3 — Backend/authorization/MCP flow verification — STAGE_3_STATUS = COMPLETE / FROZEN (2026-09-14)
+
+Goal: prove the full internal request path - MCP client → MCP adapter → aloApp shared auth/session
+→ API Gateway → JWT Authorizer → entitlement check → product Lambda → domain logic - works against
+the live AWS deployment, for all three currently-deployed products (Lusha, Mailchimp, Gmail),
+*without* calling any real external provider. Real-provider validation (real Mailchimp account,
+real Lusha credits, real Google OAuth/Gmail inbox) is explicitly deferred to the production
+acceptance test (§20/J), not part of this stage.
+
+**Authorization layer (curl-based Gate 1, closed earlier this stage):**
+`STAGE_3_AUTHORIZATION_LAYER = PASS` - verified directly against the live API: no JWT → `401`,
+invalid JWT → `401`, valid JWT without an entitlement → `ENTITLEMENT_DENIED`, valid JWT with an
+entitlement → the product Lambda is reached. All three products' entitlement rows were seeded for
+one reusable DEV E2E user (credentials only in Secrets Manager, `aloapp/dev/e2e-user`, never
+printed/logged/committed) and verified against `aloapp-entitlements` directly.
+
+**Four genuine runtime bugs were found and fixed during this stage, each via real AWS invocations
+(not caught by any prior unit/synth test), each with a permanent regression test added, each
+verified live after a user-authorized redeploy:**
+
+1. **AWS Lambda jar packaging (BOOT-INF nesting)** - `maven-shade-plugin` declared after
+   `spring-boot-maven-plugin` in `platform-service`/`mailchimp-service`/`lusha-service` caused
+   shade to merge the already-repackaged Spring Boot jar, nesting every class under
+   `BOOT-INF/classes/` and making every handler invisible to Lambda's classloader
+   (`ClassNotFoundException` on every real invocation). Fixed by reordering the plugin
+   declarations. Regression: `LambdaAwsArtifactPackagingIT` (Failsafe, `mvn verify`) in all four
+   services. See §16 closure above (found during Stage 2's first real E2E auth test, fixed/verified
+   as part of this stage's continued work).
+2. **Lambda file logging crash** - Spring Boot's file appenders tried to open log files outside
+   `/tmp` on Lambda's read-only filesystem and aborted cold start entirely. Fixed with a `lambda`
+   Spring profile (`logback-spring.xml` in `lusha-service`/`mailchimp-service`) that routes to
+   CONSOLE only when active; local/non-Lambda behavior unchanged. Regression:
+   `LambdaLoggingProfileTest` in both services.
+3. **Duplicate `Clock` bean ambiguity** - `common-core`'s `clock` (`Clock.systemDefaultZone()`, for
+   human-facing file/document naming) and `common-platform`'s `platformClock`
+   (`Clock.systemUTC()`, for billing/security-critical timestamps) both legitimately coexist in the
+   Lusha/Mailchimp Lambda context. Two separate defects: (a) the Lambda handlers' raw
+   `getBean(Clock.class)` calls threw `NoUniqueBeanDefinitionException` (the visible crash); (b)
+   Spring's implicit by-name-tiebreak autowiring silently gave `CalendarMonthUsagePeriodProvider`
+   the *wrong* clock (`clock` instead of `platformClock`) with no exception at all - a separate,
+   previously-undetected correctness bug only found via a targeted reflection-based diagnostic
+   test. Fixed with explicit `@Qualifier` annotations at every real injection point plus a named
+   `bean(String, Class)` lookup helper for the handlers' raw `getBean` calls - not `@Primary`,
+   since both beans are genuinely needed for different purposes. Scoped to Lusha/Mailchimp only
+   (Gmail/Platform don't have this ambiguity and were left untouched). Regression:
+   `LambdaClockResolutionTest` in both services, asserting the *actual* resolved bean identity via
+   reflection, not just "context started".
+4. **Mailchimp `CurrentMailchimpUser` lost across worker threads** - `export_single_campaign`
+   returned `INTERNAL_ERROR` instead of `INTEGRATION_NOT_CONFIGURED` because
+   `ExportMailchimpCampaignsUseCase.processCampaignsConcurrently()`'s own worker pool couldn't see
+   the plain `ThreadLocal<String>` set on the Lambda's invocation thread, so credential resolution
+   failed with an unrelated `IllegalStateException` instead of the intended domain
+   `SecretNotFoundException`. Root cause confirmed via a progressively-faithful diagnostic
+   reproduction (ruled out a simpler exception-hierarchy-mismatch hypothesis first). Fixed by
+   changing `CurrentMailchimpUser` to `InheritableThreadLocal<String>` - safe because the worker
+   pool is created fresh per invocation, always on the thread that already has the value set, and
+   fully shut down before `execute()` returns (no cross-invocation leakage risk on a warm
+   container). Regression: `ExportMailchimpCampaignsUseCaseTest#unexpectedNonDomainWorkerFailureBecomesInternalError`
+   (confirms genuinely unexpected failures still map to `INTERNAL_ERROR`, not silently swallowed)
+   plus two new `MailchimpExportLambdaHandlerTest` cases wiring the real SaaS credential chain and
+   asserting both `export_all_campaigns` and `export_single_campaign` return
+   `INTEGRATION_NOT_CONFIGURED` (HTTP 409) when no integration exists.
+
+**MCP transport-layer smoke harness** (`mcp/stage3-mcp-smoke`, new): a real, no-mocks MCP client
+(`@modelcontextprotocol/sdk`'s `Client` + `StdioClientTransport`) spawns each of
+`lusha-mcp`/`mailchimp-mcp`/`gmail-mcp` as a real child process over stdio, in `ALOAPP_MODE=saas`,
+reusing the Stage 3 E2E user's credentials (fetched from Secrets Manager at run time only, a fresh
+login every run to mint an independent token pair, a per-run `RUN_ID` suffix on the session-cache
+identity to avoid colliding with a prior run's stale cache). Hardened to assert *exact* expected
+semantic results per adapter (not "returned valid JSON"), fail fast on any mismatch, and scan every
+tool response and captured stderr for verbatim leakage of the password/access token/refresh token
+before declaring a pass.
+
+**Final gate run (2026-09-14, after the `CurrentMailchimpUser` fix's redeploy) - all three PASS, in
+the mandated order, from a single fresh `RUN_ID`:**
+
+- Lusha: `tools/list` → 4 tools; `get_credit_usage` → `LUSHA_INTEGRATION_NOT_CONFIGURED`. PASS.
+- Mailchimp: `export_single_campaign` → `INTEGRATION_NOT_CONFIGURED` (not `INTERNAL_ERROR` -
+  confirms the `CurrentMailchimpUser` fix live in AWS). PASS.
+- Gmail: `list_connected_accounts` → `{success:true, data:[]}`. PASS.
+
+Zero secret/token leakage detected (programmatic scan, all three adapters). CloudWatch confirmed
+all three product Lambdas were genuinely invoked (matching `executionId`s in each tool response),
+with no unexpected exceptions - Mailchimp's log explicitly shows the correct domain error
+(`errorCode=SECRET_NOT_FOUND`, not `IllegalStateException`/`NoUniqueBeanDefinitionException`/
+`ClassNotFoundException`), and the Authorizer log is clean for the same window.
+
+**One transient failure, diagnosed, not a regression:** the very first post-redeploy smoke attempt
+(run immediately after the read-only deploy verification) failed Lusha with a generic
+`ALOAPP_API_REQUEST_FAILED` (a client-side transport error swallowed by the MCP adapter's own
+generic catch, not a structured API response). CloudWatch's `REPORT` line for that exact invocation
+shows `Init Duration: 7180.11 ms`, `Billed Duration: 10431 ms` - a cold Lambda container spinning up
+Spring Boot right after the fresh deploy, with no server-side error logged; the Lambda itself
+completed successfully. Five immediate raw HTTP probes against the API all returned consistent
+`401`s, and two full harness re-runs immediately after (with a warm container) passed cleanly with
+identical code. Conclusion: cold-start latency immediately following a deploy, not a functional
+defect in any of the four fixes above or in the harness's assertions - documented here rather than
+silently ignored, per this project's evidence-over-assumption discipline.
+
+**Closing status:**
+
+```
+MCP_CLIENT_SMOKE_LUSHA = PASS
+MCP_CLIENT_SMOKE_MAILCHIMP = PASS
+MCP_CLIENT_SMOKE_GMAIL = PASS
+
+MCP_TO_API_GATEWAY = PASS
+MCP_AUTH_SESSION = PASS
+MCP_SEMANTIC_ASSERTIONS = PASS
+MCP_STRUCTURED_ERRORS = PASS
+
+REAL_MAILCHIMP_CALLS = 0
+REAL_LUSHA_CREDITS_SPENT = 0
+REAL_GMAIL_MESSAGES_READ = 0
+
+STAGE_3_AUTHORIZATION_LAYER = PASS
+STAGE_3_MCP_LAYER = PASS
+
+PROVIDER_REAL_VALIDATION = DEFERRED_TO_PRODUCTION_ACCEPTANCE
+MAILCHIMP_REAL_PROVIDER = DEFERRED
+LUSHA_REAL_PROVIDER = DEFERRED
+GMAIL_REAL_PROVIDER = DEFERRED
+
+STAGE_3_BACKEND_FLOW = COMPLETE / FROZEN
+STAGE_3_STATUS = COMPLETE / FROZEN
+```
+
+Not part of this stage, carried forward unchanged: `GOOGLE_OAUTH_STATUS = PLACEHOLDER`,
+`GMAIL_REAL_E2E = BLOCKED_PENDING_GOOGLE_OAUTH_CLIENT`. Stage 4 (credential onboarding) is next.

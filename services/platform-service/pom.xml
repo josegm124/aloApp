@@ -70,16 +70,23 @@
 
     <build>
         <plugins>
-            <plugin>
-                <groupId>org.springframework.boot</groupId>
-                <artifactId>spring-boot-maven-plugin</artifactId>
-            </plugin>
             <!--
               Lambda deployment artifact for com.cead.platform.lambda.* (F002): a self-contained
-              uber-jar, separate from the Spring Boot repackaged jar above, which CDK's
+              uber-jar, separate from the Spring Boot repackaged jar below, which CDK's
               Code.fromAsset points at. Real deployment also needs `services/platform-service`
               built (mvn package) before infra/platform-cdk's own tests run - it references this
               jar by path; see infra/platform-cdk's README.
+
+              MUST be declared (and therefore execute) before spring-boot-maven-plugin below: both
+              bind to the package phase, and within one phase Maven runs same-phase plugins in POM
+              declaration order. Shade's default `shade` goal needs the plain main-artifact jar
+              (from the jar:jar goal that already ran earlier in this same phase) to already exist
+              on disk, so it cannot be moved to an earlier phase like prepare-package. If
+              spring-boot-maven-plugin's repackage ran first instead, shade would merge that
+              already-repackaged Spring Boot jar, silently nesting every handler class under
+              BOOT-INF/classes/ - invisible to AWS Lambda's plain classloader, producing a runtime
+              ClassNotFoundException on every invocation (found via this project's first real
+              deployment, not caught by any test - see infra/platform-cdk/README.md).
             -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -105,6 +112,25 @@
                                 </filter>
                             </filters>
                         </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+            <!-- Regression guard (LambdaAwsArtifactPackagingIT) for the BOOT-INF nesting bug above -
+                 runs at `mvn verify`, after the AWS jar this IT inspects has been built. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <version>3.5.3</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>integration-test</goal>
+                            <goal>verify</goal>
+                        </goals>
                     </execution>
                 </executions>
             </plugin>
