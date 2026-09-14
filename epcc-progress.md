@@ -1748,3 +1748,86 @@ Stage 2/3 both required - not just local tests.
 
 STAGE_4_BACKEND = BACKEND_IMPLEMENTED / AWAITING_DEPLOY_AUTHORIZATION
 STAGE_4_PROVIDER_REAL_VALIDATION = DEFERRED_TO_PRODUCTION_ACCEPTANCE
+
+## Stage 4 backend deploy — two real bugs found during verification, both fixed and redeployed (2026-09-14)
+
+The user authorized the Stage 4 deploy after re-reviewing `cdk diff` against commit `d3656be`
+(byte-identical to the diff already reviewed - `mvn diff` output compared directly). Deploy
+succeeded (`UPDATE_COMPLETE`, same StackId), but real E2E verification (per the user's own explicit
+checklist, controlled test data only) caught two genuine regressions before Stage 4 could be
+considered working - both diagnosed via CloudWatch, fixed minimally, verified locally, and
+redeployed only after a fresh explicit authorization for each.
+
+**Bug 1 - BOOT-INF nesting reappeared (`ClassNotFoundException` on `LushaUsageLambdaHandler`).**
+Root cause: the `-aws.jar` files used for this deploy were built via `mvn package -DskipTests`
+(no `clean`) while preparing the earlier `cdk diff` review - a stale/non-clean build produced a
+corrupted jar even though the Stage 2 plugin-ordering fix in the poms is completely intact,
+confirmed by a `mvn clean package` from the identical source tree producing a correct jar. This is
+exactly the "stale build artifact" risk already documented as an operational note during Stage 2
+(`mvn clean verify` before every deploy) - this time the note wasn't followed. Fixed by running
+`mvn clean verify` individually on all four Lambda-producing services (each one re-passing its own
+`LambdaAwsArtifactPackagingIT`), confirmed by direct inspection (0 `BOOT-INF/` entries in all four
+fresh jars) before redeploying. Real-world consequence if undetected: every deployed Lambda from
+that build could have carried the same corruption, not just Lusha's - the fix rebuilds and
+redeploys all of them, not just the one that happened to be exercised first.
+
+**Bug 2 - `IllegalStateException: Set JWT_SIGNING_KEY_SECRET_REF...` on all 3 new setup Lambdas.**
+`PlatformDependencies`'s constructor unconditionally resolved the JWT signing key for every
+platform-service Lambda, but Stage 4's 3 new Lambdas deliberately never get
+`JWT_SIGNING_KEY_SECRET_REF` in their CDK environment - like every Mailchimp/Lusha/Gmail Lambda,
+they never validate a JWT themselves (the Authorizer already did that upstream), so granting them
+read access to the signing-key secret would have been an unnecessary IAM widening this project's
+own least-privilege discipline forbids. Considered and rejected the "just add the env var + IAM
+grant" fix specifically because it would have made these 3 Lambdas inconsistent with every other
+product Lambda in the stack for no functional reason. Fixed instead by making the JWT-signing-key-
+dependent bean construction (`accessTokenService`, `registerUserUseCase`, `loginUseCase`,
+`refreshUseCase`, `logoutUseCase`) conditional on the env var actually being present -
+`resolveJwtSigningKey` now returns `null` instead of throwing when unconfigured, and those five
+fields are left `null` when it does (safe: none of the 3 new handlers ever reference them). The
+four auth Lambdas (Register/Login/Refresh/Logout) always have the env var set via `commonEnv`, so
+this branch is always taken for them - their behavior is unchanged, confirmed by their own existing
+tests plus `AuthControllerTest` all still passing. Trade-off accepted and documented in the code: a
+future handler that genuinely needs one of those fields while accidentally deployed without the env
+var would now fail with a `NullPointerException` on first use rather than this constructor's own
+fail-fast `IllegalStateException` at cold start - acceptable since no handler that actually needs
+them is ever deployed without it, verified by `cdk diff` before every deploy regardless.
+
+Neither bug was caught by the existing unit test suite because `RegisterLambdaHandlerTest` etc. all
+use a package-private test constructor that bypasses `new PlatformDependencies()` entirely (by
+design, for fast/isolated unit tests) - only the real no-arg constructor path, only exercisable via
+an actual Lambda cold start (or the E2E test against the live API), reaches this code.
+
+**Verification after both fixes, redeployed separately (fresh `cdk diff` + fresh explicit
+authorization each time, per this project's standing AWS-deploy discipline):**
+
+- Read-only stack check: `STACK_STATUS = UPDATE_COMPLETE`, same StackId throughout both redeploys;
+  `aloapp-setup-sessions` table exists with TTL on `expiresAtEpochSecond`; all 3 new Lambdas exist
+  and picked up fresh code; their API Gateway routes point at the correct Lambda ARNs with the
+  correct auth configuration (`POST /integrations/{provider}/setup` → CUSTOM authorizer;
+  `GET`/`POST /integrations/{provider}/setup/{token}` → public); live IAM inspection of all 3 new
+  Lambda roles' inline policies confirms exactly the designed least-privilege grants (no
+  `secretsmanager:GetSecretValue` anywhere, no wildcards); JWT signing secret and Google OAuth
+  placeholder both confirmed byte-identical (same `AWSCURRENT` version IDs / `LastChangedDate`)
+  before and after both redeploys.
+- Stage 3 MCP smoke suite re-run twice (once after each redeploy) - Lusha/Mailchimp/Gmail all PASS
+  both times, zero regressions.
+- Stage 4 backend E2E (real HTTPS against the live API, controlled test data only, zero real
+  provider calls/credits): 20/20 assertions PASS - authenticated+entitled user creates a setup
+  session and receives a working `setupUrl`; the DynamoDB item is keyed by the SHA-256 of the raw
+  token (verified by independently recomputing the same hash locally) and the raw token never
+  appears anywhere in the stored item; the setup page resolves a valid token and renders a form; an
+  unknown token, a token used against the wrong provider, and a manually-seeded already-expired
+  token are all rejected (`410`); submitting a controlled test credential (never a real provider
+  key) stores it in Secrets Manager exactly, saves an `IntegrationMetadata` row with `status=ACTIVE`
+  and a `secretRef` pointer only (the DynamoDB item never contains the credential value), and the
+  HTTP response never echoes the credential back; the consumed session is rejected on both a
+  subsequent `GET` and a subsequent `POST` (single-use enforced in both directions).
+
+```
+STAGE_4_BACKEND_DEPLOY = PASS
+STAGE_4_BACKEND_E2E = PASS
+STAGE_4_MCP_SETUP_TOOLS = PENDING
+STAGE_4_STATUS = IN_PROGRESS
+```
+
+Not yet done: MCP `get_setup_link` for `mailchimp-mcp`/`lusha-mcp` (B4) - next.

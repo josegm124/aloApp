@@ -78,32 +78,53 @@ final class PlatformDependencies {
         DynamoDbEnhancedClient enhancedClient =
                 DynamoDbEnhancedClient.builder().dynamoDbClient(dynamoBuilder.build()).build();
 
-        UserRepository userRepository = new DynamoDbUserRepository(enhancedClient, awsProperties);
-        RefreshTokenRepository refreshTokenRepository =
-                new DynamoDbRefreshTokenRepository(enhancedClient, awsProperties);
-        PasswordHasher passwordHasher = new BCryptPasswordHasher();
-
-        PlatformAuthProperties authProperties =
-                new PlatformAuthProperties(
-                        parseDuration(System.getenv("ACCESS_TOKEN_TTL"), Duration.ofMinutes(15)),
-                        parseDuration(System.getenv("REFRESH_TOKEN_TTL"), Duration.ofDays(30)),
-                        resolveJwtSigningKey(awsProperties.region()));
-
         Clock clock = Clock.systemUTC();
-        this.accessTokenService = new JwtAccessTokenService(clock, authProperties);
-        RefreshTokenService refreshTokenService =
-                new RefreshTokenService(
-                        refreshTokenRepository,
-                        new SecureRandomRefreshTokenGenerator(),
-                        new Sha256RefreshTokenHasher(),
-                        accessTokenService,
-                        clock,
-                        authProperties);
 
-        this.registerUserUseCase = new RegisterUserUseCase(userRepository, passwordHasher, clock);
-        this.loginUseCase = new LoginUseCase(userRepository, passwordHasher, refreshTokenService);
-        this.refreshUseCase = new RefreshUseCase(refreshTokenService);
-        this.logoutUseCase = new LogoutUseCase(refreshTokenService);
+        // Stage 4's 3 setup-session Lambdas deliberately never get JWT_SIGNING_KEY_SECRET_REF in
+        // their CDK environment (see PlatformStack's setupEnv) - like every Mailchimp/Lusha/Gmail
+        // Lambda, they never validate a JWT themselves (the Authorizer already did that), so
+        // granting them read access to the signing-key secret would be an unnecessary IAM
+        // broadening this project's least-privilege discipline (EPCC_PLAN.md §I3) forbids. The four
+        // auth Lambdas (Register/Login/Refresh/Logout) always have the env var set via commonEnv,
+        // so this branch is always taken for them - behavior there is unchanged. A handler that
+        // genuinely needs one of the fields below while this branch is skipped would see a
+        // NullPointerException on first use rather than this constructor's own fail-fast
+        // IllegalStateException - an accepted tradeoff, since no handler that actually needs them
+        // is ever deployed without the env var (verified by the CDK diff before every deploy).
+        String jwtSigningKey = resolveJwtSigningKeyIfConfigured(awsProperties.region());
+        if (jwtSigningKey != null) {
+            UserRepository userRepository = new DynamoDbUserRepository(enhancedClient, awsProperties);
+            RefreshTokenRepository refreshTokenRepository =
+                    new DynamoDbRefreshTokenRepository(enhancedClient, awsProperties);
+            PasswordHasher passwordHasher = new BCryptPasswordHasher();
+
+            PlatformAuthProperties authProperties =
+                    new PlatformAuthProperties(
+                            parseDuration(System.getenv("ACCESS_TOKEN_TTL"), Duration.ofMinutes(15)),
+                            parseDuration(System.getenv("REFRESH_TOKEN_TTL"), Duration.ofDays(30)),
+                            jwtSigningKey);
+
+            this.accessTokenService = new JwtAccessTokenService(clock, authProperties);
+            RefreshTokenService refreshTokenService =
+                    new RefreshTokenService(
+                            refreshTokenRepository,
+                            new SecureRandomRefreshTokenGenerator(),
+                            new Sha256RefreshTokenHasher(),
+                            accessTokenService,
+                            clock,
+                            authProperties);
+
+            this.registerUserUseCase = new RegisterUserUseCase(userRepository, passwordHasher, clock);
+            this.loginUseCase = new LoginUseCase(userRepository, passwordHasher, refreshTokenService);
+            this.refreshUseCase = new RefreshUseCase(refreshTokenService);
+            this.logoutUseCase = new LogoutUseCase(refreshTokenService);
+        } else {
+            this.accessTokenService = null;
+            this.registerUserUseCase = null;
+            this.loginUseCase = null;
+            this.refreshUseCase = null;
+            this.logoutUseCase = null;
+        }
 
         // Stage 4: credential onboarding. clock above is already Clock.systemUTC() - the same
         // "security-relevant timestamps use UTC, never JVM-default-zone" rule this project's own
@@ -126,7 +147,8 @@ final class PlatformDependencies {
                 new CompleteIntegrationSetupUseCase(setupSessionRepository, integrationMetadataRepository, secretStore);
     }
 
-    private static String resolveJwtSigningKey(String region) {
+    /** @return the configured signing key, or null if this Lambda has neither env var set (Stage 4's 3 setup Lambdas). */
+    private static String resolveJwtSigningKeyIfConfigured(String region) {
         String secretRef = System.getenv("JWT_SIGNING_KEY_SECRET_REF");
         if (secretRef != null && !secretRef.isBlank()) {
             // Same Secrets Manager mechanism already approved for provider credentials (F002 §8) -
@@ -137,11 +159,7 @@ final class PlatformDependencies {
             }
         }
         String plain = System.getenv("JWT_SIGNING_KEY");
-        if (plain == null || plain.isBlank()) {
-            throw new IllegalStateException(
-                    "Set JWT_SIGNING_KEY_SECRET_REF (production) or JWT_SIGNING_KEY (local testing).");
-        }
-        return plain;
+        return (plain == null || plain.isBlank()) ? null : plain;
     }
 
     private static Duration parseDuration(String iso8601, Duration fallback) {
