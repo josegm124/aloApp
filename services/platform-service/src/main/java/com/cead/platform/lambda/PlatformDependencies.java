@@ -5,15 +5,29 @@ import com.cead.platform.application.auth.LogoutUseCase;
 import com.cead.platform.application.auth.RefreshTokenService;
 import com.cead.platform.application.auth.RefreshUseCase;
 import com.cead.platform.application.auth.RegisterUserUseCase;
+import com.cead.platform.application.entitlement.EntitlementChecker;
+import com.cead.platform.application.setup.CompleteIntegrationSetupUseCase;
+import com.cead.platform.application.setup.CreateIntegrationSetupSessionUseCase;
 import com.cead.platform.config.PlatformAuthProperties;
 import com.cead.platform.config.PlatformAwsProperties;
+import com.cead.platform.config.PlatformCatalogAwsProperties;
+import com.cead.platform.config.PlatformSetupAwsProperties;
+import com.cead.platform.domain.audit.AuditRepository;
+import com.cead.platform.domain.integration.IntegrationMetadataRepository;
+import com.cead.platform.domain.secret.SecretStore;
+import com.cead.platform.domain.setup.SetupSessionRepository;
 import com.cead.platform.domain.token.AccessTokenService;
 import com.cead.platform.domain.token.RefreshTokenRepository;
 import com.cead.platform.domain.user.PasswordHasher;
 import com.cead.platform.domain.user.UserRepository;
+import com.cead.platform.infrastructure.aws.DynamoDbAuditRepository;
+import com.cead.platform.infrastructure.aws.DynamoDbEntitlementRepository;
+import com.cead.platform.infrastructure.aws.DynamoDbIntegrationMetadataRepository;
 import com.cead.platform.infrastructure.aws.DynamoDbRefreshTokenRepository;
 import com.cead.platform.infrastructure.aws.DynamoDbUserRepository;
+import com.cead.platform.infrastructure.aws.SecretsManagerSecretStore;
 import com.cead.platform.infrastructure.security.BCryptPasswordHasher;
+import com.cead.platform.infrastructure.setup.DynamoDbSetupSessionRepository;
 import com.cead.platform.infrastructure.token.JwtAccessTokenService;
 import com.cead.platform.infrastructure.token.SecureRandomRefreshTokenGenerator;
 import com.cead.platform.infrastructure.token.Sha256RefreshTokenHasher;
@@ -41,6 +55,11 @@ final class PlatformDependencies {
     final RefreshUseCase refreshUseCase;
     final LogoutUseCase logoutUseCase;
     final AccessTokenService accessTokenService;
+    final CreateIntegrationSetupSessionUseCase createIntegrationSetupSessionUseCase;
+    final CompleteIntegrationSetupUseCase completeIntegrationSetupUseCase;
+    final SetupSessionRepository setupSessionRepository;
+    final EntitlementChecker entitlementChecker;
+    final AuditRepository auditRepository;
 
     PlatformDependencies() {
         PlatformAwsProperties awsProperties =
@@ -85,6 +104,26 @@ final class PlatformDependencies {
         this.loginUseCase = new LoginUseCase(userRepository, passwordHasher, refreshTokenService);
         this.refreshUseCase = new RefreshUseCase(refreshTokenService);
         this.logoutUseCase = new LogoutUseCase(refreshTokenService);
+
+        // Stage 4: credential onboarding. clock above is already Clock.systemUTC() - the same
+        // "security-relevant timestamps use UTC, never JVM-default-zone" rule this project's own
+        // Clock-ambiguity bug (EPCC_PLAN.md §17) established, satisfied here without a second bean.
+        PlatformCatalogAwsProperties catalogProperties =
+                new PlatformCatalogAwsProperties(
+                        System.getenv("ENTITLEMENTS_TABLE_NAME"), null, System.getenv("AUDIT_TABLE_NAME"));
+        PlatformSetupAwsProperties setupProperties = new PlatformSetupAwsProperties(System.getenv("SETUP_SESSIONS_TABLE_NAME"));
+
+        IntegrationMetadataRepository integrationMetadataRepository =
+                new DynamoDbIntegrationMetadataRepository(enhancedClient, awsProperties);
+        SecretStore secretStore = new SecretsManagerSecretStore(SecretsManagerClient.builder().region(Region.of(awsProperties.region())).build());
+        this.entitlementChecker = new EntitlementChecker(new DynamoDbEntitlementRepository(enhancedClient, catalogProperties));
+        this.auditRepository = new DynamoDbAuditRepository(enhancedClient, catalogProperties);
+        this.setupSessionRepository = new DynamoDbSetupSessionRepository(enhancedClient, setupProperties, clock);
+
+        this.createIntegrationSetupSessionUseCase =
+                new CreateIntegrationSetupSessionUseCase(setupSessionRepository, entitlementChecker, clock);
+        this.completeIntegrationSetupUseCase =
+                new CompleteIntegrationSetupUseCase(setupSessionRepository, integrationMetadataRepository, secretStore);
     }
 
     private static String resolveJwtSigningKey(String region) {

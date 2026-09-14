@@ -1329,3 +1329,34 @@ STAGE_3_STATUS = COMPLETE / FROZEN
 
 Not part of this stage, carried forward unchanged: `GOOGLE_OAUTH_STATUS = PLACEHOLDER`,
 `GMAIL_REAL_E2E = BLOCKED_PENDING_GOOGLE_OAUTH_CLIENT`. Stage 4 (credential onboarding) is next.
+
+## 18. Stage 4 — Credential onboarding backend — BACKEND_IMPLEMENTED / AWAITING_DEPLOY_AUTHORIZATION (2026-09-14)
+
+Implements the already-closed architecture: `POST /integrations/{provider}/setup` (protected,
+requires an active entitlement) mints a short-lived single-use link; a real browser follows it to
+`GET/POST /integrations/{provider}/setup/{token}` (deliberately public - no JWT, the token itself
+is the credential) to submit the provider API key directly to aloApp, never through the LLM/MCP
+layer. `mailchimp`/`lusha` only - Gmail explicitly keeps its own OAuth flow (B7).
+
+New: `aloapp-setup-sessions` DynamoDB table (partition `tokenHash`, TTL `expiresAtEpochSecond`),
+3 platform-service Lambdas, common-platform's `domain.setup`/`application.setup`/`infrastructure.setup`
+packages. Full detail, including a real pre-test bug caught and fixed (the setup-page handler
+initially peeked by the raw token instead of its hash) and the deliberate package-placement
+decision that kept this from touching Lusha/Mailchimp/Gmail's frozen Lambda `@ComponentScan`
+configuration, is in `epcc-progress.md`'s Stage 4 entry.
+
+**Verified:** full reactor `mvn test` (JDK 21, 13 modules) - `BUILD SUCCESS`, zero regressions;
+CDK `mvn test` (9/9, stale resource counts updated); `cdk synth` exit 0; `cdk diff` against the
+live stack reviewed - every existing Lambda shows `Code.S3Key` only, every new IAM statement is
+resource-scoped (no bare wildcards), only the API Gateway Deployment snapshot is replaced
+(standard/expected, not data-affecting).
+
+**Not verified:** nothing has been deployed. `STAGE_4_BACKEND` stays `BACKEND_IMPLEMENTED /
+AWAITING_DEPLOY_AUTHORIZATION`, not `COMPLETE / FROZEN`, until a user-authorized `cdk deploy` and a
+real E2E check against the live API - the same evidence bar Stage 2/3 both required. MCP
+`get_setup_link` (B4) is also not yet wired into `lusha-mcp`/`mailchimp-mcp`.
+
+```
+STAGE_4_BACKEND = BACKEND_IMPLEMENTED / AWAITING_DEPLOY_AUTHORIZATION
+STAGE_4_PROVIDER_REAL_VALIDATION = DEFERRED_TO_PRODUCTION_ACCEPTANCE
+```

@@ -1655,3 +1655,96 @@ PLACEHOLDER`, `GMAIL_REAL_E2E = BLOCKED_PENDING_GOOGLE_OAUTH_CLIENT`.
 
 STAGE_3_STATUS = COMPLETE / FROZEN
 STAGE_2_FREEZE = YES
+
+## Stage 4 — Credential onboarding backend: BACKEND_IMPLEMENTED / AWAITING_DEPLOY_AUTHORIZATION (2026-09-14)
+
+Implemented Stage 4's already-closed architecture (master plan blocks B1-B6, B8) for Mailchimp and
+Lusha (Gmail deliberately excluded, keeps its own OAuth flow per B7):
+`MCP get_setup_link` (not yet wired - see below) `→ POST /integrations/{provider}/setup → setup
+session → setupUrl → browser → minimal Lambda HTML page → user enters credential directly →
+backend validation boundary → Secrets Manager → IntegrationMetadata`. The LLM/MCP layer never
+receives the credential - only a link.
+
+New domain: `SetupSession`/`SetupSessionRepository` (common-platform, `domain.setup`) - looked up
+solely by `tokenHash` (SHA-256 of a 256-bit `SecureRandom` raw token, matching F001's refresh-token
+security shape), 10-minute TTL, single-use via DynamoDB's `deleteItem`-returns-item semantics
+(mirrors `DynamoDbOAuthStateRepository`'s already-proven pattern exactly). Two use cases:
+`CreateIntegrationSetupSessionUseCase` (validates provider against an allow-list, requires an
+active entitlement via the existing `EntitlementChecker`, mints and persists only the hash) and
+`CompleteIntegrationSetupUseCase` (validates the credential non-blank *before* consuming the token
+so an empty-field mistake never burns a one-time link, consumes exactly once, rejects a
+provider mismatch, stores the credential via `SecretStore` at `aloapp/users/{userId}/{provider}`,
+saves `IntegrationMetadata` as `ACTIVE`).
+
+**B6 (deliberate, not an oversight):** credential storage is NOT validated against the real
+provider at this stage - `ACTIVE` means "stored, will be used on the next call," the exact same
+meaning F004's `CompleteGmailOAuthUseCase` already gives it. Real connectivity stays
+`PROVIDER_REAL_VALIDATION = DEFERRED_TO_PRODUCTION_ACCEPTANCE`, unchanged from Stage 3.
+
+**A layering decision worth recording:** `DynamoDbSetupSessionRepository` was deliberately placed
+in a new `infrastructure.setup` package, a sibling of `infrastructure.aws` rather than inside it.
+Lusha/Mailchimp/Gmail's Lambda contexts (`LushaLambdaContext` etc.) `@ComponentScan` exact package
+names including `infrastructure.aws` - putting the new repository there would have made Spring try
+to instantiate it inside those three already-frozen, working Lambda contexts too, requiring a new
+`PlatformSetupAwsProperties` bean to be resolvable there for zero functional benefit (only
+platform-service ever calls Stage 4's use cases). This was caught and fixed *before* running any
+test, by re-reading `LushaLambdaContext.java`'s exact `@ComponentScan`/`@EnableConfigurationProperties`
+lists rather than assuming - directly informed by this project's own Clock-ambiguity lesson
+(EPCC_PLAN.md §17), since an unqualified new `Clock`-consuming bean landing inside that same scan
+would have reproduced that exact bug class in new code. Confirmed safe afterward by a real Spring
+context boot (`GmailLambdaContextTest`, part of the full reactor `mvn test` run) succeeding with no
+bean-resolution errors, not just by reasoning about it. `DynamoDbSetupSessionRepository`'s `Clock`
+parameter is still explicitly `@Qualifier("platformClock")` regardless, matching the "security-
+relevant timestamps use UTC" rule - a self-use-token's expiry is exactly that category of value.
+
+Every platform-service Lambda's `PlatformDependencies` now eagerly constructs the new beans
+(entitlement checker, audit repository, setup-session repository, integration-metadata repository,
+`SecretsManagerClient`) regardless of which specific handler uses them - consistent with, not a
+new deviation from, that class's existing eager-construction-for-every-handler style. None of these
+constructions make an AWS call (`DynamoDbEnhancedClient.table(...)`/building an SDK client are both
+purely local), so `RegisterFunction`/`LoginFunction`/etc. need no new IAM grants for tables/actions
+they never actually touch - confirmed via the `cdk diff` below showing zero IAM changes on those
+four functions.
+
+**Real bug caught during development, before any test ran:** `IntegrationSetupPageLambdaHandler`'s
+first draft called `setupSessions.peek(token)` with the *raw* token straight from the URL path
+parameter, never hashing it first - since the repository is keyed by `tokenHash`, this would have
+made every legitimate setup link 404/410 in production (a real user-facing regression that unit
+tests alone would not have caught unless deliberately checking the actual DynamoDB key format, not
+just object equality against an in-memory double keyed the same wrong way). Caught by re-reading
+the handler against the repository's actual contract before wiring a test around it; fixed by
+making `SetupToken.hash` public and calling it from the handler, and the test's own faked "identity
+hash" stand-in was corrected to use the real function too, so it would have failed loudly had the
+handler bug still been present.
+
+**Tests:** 12 new common-platform tests (both use cases, covering every Stage 4 B8 scenario:
+entitlement required, unsupported/wrong provider rejected at both creation and completion,
+single-use, expiry, raw token never persisted, credential never returned, cross-user isolation,
+secretRef stored) + a `DynamoDbSetupSessionRepositoryIT` (Testcontainers, mirrors the already-proven
+`DynamoDbOAuthStateRepositoryIT` pattern exactly - written and compiles, but cannot execute in this
+sandbox: Testcontainers cannot reach the Docker daemon from the Maven JVM here even though direct
+`docker` shell commands work fine. Confirmed this is a pre-existing sandbox limitation, not
+something this change introduced, by reproducing the identical failure against the already-frozen
+`DynamoDbOAuthStateRepositoryIT`) + 14 new platform-service Lambda-handler tests. Full reactor `mvn
+test` (JDK 21, all 13 modules, including the unrelated knowledge-* modules): **BUILD SUCCESS, zero
+regressions.**
+
+**CDK, read-only verified, not deployed:** `mvn test` (9/9 - 4 stale resource-count assertions
+updated: 7→8 tables, 18→21 Lambdas, 5→7 public routes, 12→13 protected routes, each accounting
+exactly for Stage 4's new resources). `cdk synth` via the real CLI: exit 0. `cdk diff` against the
+live deployed stack: every pre-existing Lambda shows `Code.S3Key` only (a fresh local rebuild's
+artifact hash, no logic changed - none of their handler code was touched); every new IAM statement
+is scoped to a specific table/function ARN or the already-established `aloapp/users/*` prefix
+pattern, zero bare wildcards; the only resource marked for replacement is the API Gateway
+Deployment snapshot, CDK's standard/expected behavior whenever routes are added (not a
+data-affecting resource - all DynamoDB tables keep `RemovalPolicy.RETAIN`, none replaced/deleted).
+
+**Not yet done:** MCP `get_setup_link` tool (B4) - not wired into `lusha-mcp`/`mailchimp-mcp` yet.
+No `cdk deploy` has been executed - this requires the user's own separate, explicit authorization
+per this project's standing AWS-deploy discipline (a fresh diff review + sign-off every single
+time, no exceptions for "expected" changes). `STAGE_4_BACKEND` cannot be called `COMPLETE / FROZEN`
+until deployed and verified against the live API with real evidence, matching the exact rigor
+Stage 2/3 both required - not just local tests.
+
+STAGE_4_BACKEND = BACKEND_IMPLEMENTED / AWAITING_DEPLOY_AUTHORIZATION
+STAGE_4_PROVIDER_REAL_VALIDATION = DEFERRED_TO_PRODUCTION_ACCEPTANCE

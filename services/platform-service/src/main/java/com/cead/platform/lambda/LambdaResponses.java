@@ -2,6 +2,8 @@ package com.cead.platform.lambda;
 
 import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyResponseEvent;
 import com.cead.platform.api.dto.PlatformErrorResponse;
+import com.cead.platform.domain.entitlement.EntitlementDeniedException;
+import com.cead.platform.domain.setup.UnsupportedSetupProviderException;
 import com.cead.platform.domain.token.InvalidAccessTokenException;
 import com.cead.platform.domain.token.InvalidRefreshTokenException;
 import com.cead.platform.domain.user.DuplicateEmailException;
@@ -25,6 +27,14 @@ final class LambdaResponses {
         return new APIGatewayProxyResponseEvent().withStatusCode(204);
     }
 
+    /** The Stage 4 setup page is rendered HTML for a real browser, not the JSON envelope every other route uses. */
+    static APIGatewayProxyResponseEvent html(int status, String body) {
+        return new APIGatewayProxyResponseEvent()
+                .withStatusCode(status)
+                .withHeaders(Map.of("Content-Type", "text/html; charset=utf-8"))
+                .withBody(body);
+    }
+
     static APIGatewayProxyResponseEvent error(int status, String code, String message) {
         return json(status, new PlatformErrorResponse(code, message));
     }
@@ -41,6 +51,12 @@ final class LambdaResponses {
         }
         if (e instanceof InvalidRefreshTokenException ex) {
             return error(401, "INVALID_REFRESH_TOKEN_" + ex.reason(), e.getMessage());
+        }
+        if (e instanceof EntitlementDeniedException ex) {
+            return error(403, "ENTITLEMENT_DENIED", "No active " + ex.product() + " entitlement for this account.");
+        }
+        if (e instanceof UnsupportedSetupProviderException) {
+            return error(400, "UNSUPPORTED_PROVIDER", e.getMessage());
         }
         return error(400, "VALIDATION_ERROR", "Request could not be processed.");
     }

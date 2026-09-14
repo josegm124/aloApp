@@ -23,11 +23,11 @@ class PlatformStackTest {
     }
 
     @Test
-    void createsExactlySevenDynamoDbTablesOnDemandBilling() {
+    void createsExactlyEightDynamoDbTablesOnDemandBilling() {
         Template template = synthesize();
         // Users, RefreshTokens, Integrations (F002) + Entitlements, Usage, Audit (F003) +
-        // GmailOAuthState (F004).
-        template.resourceCountIs("AWS::DynamoDB::Table", 7);
+        // GmailOAuthState (F004) + SetupSessions (Stage 4).
+        template.resourceCountIs("AWS::DynamoDB::Table", 8);
         template.hasResourceProperties("AWS::DynamoDB::Table", Map.of("BillingMode", "PAY_PER_REQUEST"));
     }
 
@@ -44,23 +44,25 @@ class PlatformStackTest {
     }
 
     @Test
-    void createsEighteenLambdaFunctions() {
+    void createsTwentyOneLambdaFunctions() {
         Template template = synthesize();
         // register, login, refresh, logout, authorizer (F002) + mailchimp export, import (F003) +
         // 7 gmail functions (F004): accounts, messages, message-by-id, search, connect,
         // disconnect, oauth-callback + 4 lusha functions (F005): usage, search, reveal-quote,
-        // reveal.
-        template.resourceCountIs("AWS::Lambda::Function", 18);
+        // reveal + 3 Stage 4 functions: create-setup-session, setup-page, complete-setup.
+        template.resourceCountIs("AWS::Lambda::Function", 21);
     }
 
     @Test
-    void fiveRoutesRemainPublic() {
+    void sevenRoutesRemainPublic() {
         Template template = synthesize();
-        // The 4 auth routes (F002) + gmail/oauth/callback, deliberately public (F004 §6).
+        // The 4 auth routes (F002) + gmail/oauth/callback, deliberately public (F004 §6) + the
+        // Stage 4 setup-page GET/POST (deliberately public too - see
+        // IntegrationSetupPageLambdaHandler's javadoc).
         var noneMethods =
                 template.findResources(
                         "AWS::ApiGateway::Method", Map.of("Properties", Map.of("AuthorizationType", "NONE")));
-        assertThat(noneMethods).hasSize(5);
+        assertThat(noneMethods).hasSize(7);
     }
 
     /**
@@ -77,7 +79,7 @@ class PlatformStackTest {
     }
 
     @Test
-    void allProtectedMailchimpGmailAndLushaMethodsReferenceTheAuthorizerAndRequireCustomAuth() {
+    void allProtectedMailchimpGmailLushaAndSetupMethodsReferenceTheAuthorizerAndRequireCustomAuth() {
         Template template = synthesize();
         var customAuthMethods =
                 template.findResources(
@@ -87,9 +89,11 @@ class PlatformStackTest {
                                 Map.of("AuthorizationType", "CUSTOM", "AuthorizerId", Match.anyValue())));
         // Mailchimp: export, import (F003). Gmail: accounts (GET), connect (POST), disconnect
         // (DELETE), messages (GET), message-by-id (GET), search (GET) (F004) - oauth/callback is
-        // deliberately excluded, see fiveRoutesRemainPublic. Lusha: usage (GET), search (POST),
-        // reveal/quote (POST), reveal (POST) (F005) - all four protected, none public.
-        assertThat(customAuthMethods).hasSize(12);
+        // deliberately excluded, see sevenRoutesRemainPublic. Lusha: usage (GET), search (POST),
+        // reveal/quote (POST), reveal (POST) (F005) - all four protected, none public. Stage 4:
+        // POST /integrations/{provider}/setup (protected - mints a link); its {token} sub-resource
+        // is deliberately public, see sevenRoutesRemainPublic.
+        assertThat(customAuthMethods).hasSize(13);
     }
 
     @Test

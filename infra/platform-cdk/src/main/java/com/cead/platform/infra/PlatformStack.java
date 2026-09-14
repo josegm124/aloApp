@@ -69,6 +69,7 @@ public class PlatformStack extends Stack {
         Table usageTable = usageTable();
         Table auditTable = auditTable();
         Table gmailOAuthStateTable = gmailOAuthStateTable();
+        Table setupSessionsTable = setupSessionsTable();
 
         // Placeholder value only - the real 256-bit base64 key must be set post-deploy via
         // `aws secretsmanager put-secret-value` (D confirmed: AWS-managed KMS key, no CMK; this
@@ -128,6 +129,50 @@ public class PlatformStack extends Stack {
         auth.addResource("login").addMethod("POST", new LambdaIntegration(loginFn));
         auth.addResource("refresh").addMethod("POST", new LambdaIntegration(refreshFn));
         auth.addResource("logout").addMethod("POST", new LambdaIntegration(logoutFn));
+
+        // Stage 4: credential onboarding (B1/B3). Also platform-service Lambdas, same as the four
+        // auth routes above - provider-agnostic (mailchimp/lusha only, Gmail keeps its own OAuth
+        // flow per B7), so this belongs alongside auth rather than inside any one product's block.
+        Map<String, String> setupEnv = new HashMap<>();
+        setupEnv.put("INTEGRATIONS_TABLE_NAME", integrationsTable.getTableName());
+        setupEnv.put("ENTITLEMENTS_TABLE_NAME", entitlementsTable.getTableName());
+        setupEnv.put("AUDIT_TABLE_NAME", auditTable.getTableName());
+        setupEnv.put("SETUP_SESSIONS_TABLE_NAME", setupSessionsTable.getTableName());
+        // Same "build the URL manually, don't use api.url()/urlForPath()" reasoning as Gmail's own
+        // redirect URI above - those resolve through the API's Deployment/Stage, which depends on
+        // every Method including these same setup Lambdas, creating a circular dependency.
+        setupEnv.put(
+                "SETUP_BASE_URL", "https://" + api.getRestApiId() + ".execute-api." + getRegion() + ".amazonaws.com/prod/integrations");
+
+        Function createSetupSessionFn =
+                authLambda("CreateIntegrationSetupSessionFunction", "CreateIntegrationSetupSessionLambdaHandler", setupEnv);
+        Function setupPageFn = authLambda("IntegrationSetupPageFunction", "IntegrationSetupPageLambdaHandler", setupEnv);
+        Function completeSetupFn =
+                authLambda("CompleteIntegrationSetupFunction", "CompleteIntegrationSetupLambdaHandler", setupEnv);
+
+        // Create: reads entitlements, only ever writes a new setup-session row.
+        entitlementsTable.grantReadData(createSetupSessionFn);
+        setupSessionsTable.grantWriteData(createSetupSessionFn);
+        auditTable.grantWriteData(createSetupSessionFn);
+
+        // Page (GET): read-only peek, never consumes - see IntegrationSetupPageLambdaHandler's javadoc.
+        setupSessionsTable.grantReadData(setupPageFn);
+
+        // Complete (POST): consumes (delete) the session, writes the new integration record and its
+        // secret. Same aloapp/users/* PutSecretValue/CreateSecret shape Gmail's own connect flow
+        // needs (declared again here, not reused, since that policy is declared later in this
+        // constructor as part of the Gmail block - this keeps Stage 4's block self-contained rather
+        // than reordering the already-frozen Mailchimp/Gmail/Lusha blocks below).
+        PolicyStatement writeUserSecrets =
+                PolicyStatement.Builder.create()
+                        .effect(Effect.ALLOW)
+                        .actions(List.of("secretsmanager:PutSecretValue", "secretsmanager:CreateSecret"))
+                        .resources(List.of("arn:aws:secretsmanager:" + getRegion() + ":" + getAccount() + ":secret:aloapp/users/*"))
+                        .build();
+        setupSessionsTable.grantReadWriteData(completeSetupFn);
+        integrationsTable.grantWriteData(completeSetupFn);
+        auditTable.grantWriteData(completeSetupFn);
+        completeSetupFn.addToRolePolicy(writeUserSecrets);
 
         // F003: Mailchimp Lambdas. Neither validates JWTs itself or needs the signing-key secret -
         // the Authorizer already resolved userId before either of these is ever invoked.
@@ -262,6 +307,16 @@ public class PlatformStack extends Stack {
         Resource mailchimp = api.getRoot().addResource("mailchimp");
         mailchimp.addResource("export").addMethod("POST", new LambdaIntegration(mailchimpExportFn), protectedRoute);
         mailchimp.addResource("import").addMethod("POST", new LambdaIntegration(mailchimpImportFn), protectedRoute);
+
+        // Stage 4: /integrations/{provider}/setup is protected (mints a link); the {token} sub-
+        // resource is deliberately public (see IntegrationSetupPageLambdaHandler's javadoc) - a
+        // real browser follows this link with no Bearer token, only the token itself.
+        Resource integrationsSetup =
+                api.getRoot().addResource("integrations").addResource("{provider}").addResource("setup");
+        integrationsSetup.addMethod("POST", new LambdaIntegration(createSetupSessionFn), protectedRoute);
+        Resource integrationsSetupToken = integrationsSetup.addResource("{token}");
+        integrationsSetupToken.addMethod("GET", new LambdaIntegration(setupPageFn));
+        integrationsSetupToken.addMethod("POST", new LambdaIntegration(completeSetupFn));
 
         Resource gmail = api.getRoot().addResource("gmail");
         Resource gmailAccounts = gmail.addResource("accounts");
@@ -432,6 +487,19 @@ public class PlatformStack extends Stack {
         return Table.Builder.create(this, "GmailOAuthStateTable")
                 .tableName("aloapp-gmail-oauth-state")
                 .partitionKey(Attribute.builder().name("state").type(AttributeType.STRING).build())
+                .billingMode(BillingMode.PAY_PER_REQUEST)
+                .timeToLiveAttribute("expiresAtEpochSecond")
+                .removalPolicy(RemovalPolicy.RETAIN)
+                .build();
+    }
+
+    private Table setupSessionsTable() {
+        // Partition tokenHash only - no sort key, one row per in-flight setup handoff, looked up
+        // solely by its own hash (Stage 4 B2). Mirrors gmailOAuthStateTable's shape exactly - same
+        // native-TTL-plus-application-level-recheck pattern (see DynamoDbSetupSessionRepository).
+        return Table.Builder.create(this, "SetupSessionsTable")
+                .tableName("aloapp-setup-sessions")
+                .partitionKey(Attribute.builder().name("tokenHash").type(AttributeType.STRING).build())
                 .billingMode(BillingMode.PAY_PER_REQUEST)
                 .timeToLiveAttribute("expiresAtEpochSecond")
                 .removalPolicy(RemovalPolicy.RETAIN)
