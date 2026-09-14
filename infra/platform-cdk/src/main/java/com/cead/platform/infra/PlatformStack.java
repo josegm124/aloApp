@@ -70,6 +70,8 @@ public class PlatformStack extends Stack {
         Table auditTable = auditTable();
         Table gmailOAuthStateTable = gmailOAuthStateTable();
         Table setupSessionsTable = setupSessionsTable();
+        Table subscriptionsTable = subscriptionsTable();
+        Table stripeEventsTable = stripeEventsTable();
 
         // Placeholder value only - the real 256-bit base64 key must be set post-deploy via
         // `aws secretsmanager put-secret-value` (D confirmed: AWS-managed KMS key, no CMK; this
@@ -96,6 +98,28 @@ public class PlatformStack extends Stack {
                                         + " {clientId, clientSecret}). Placeholder value at creation - set the real"
                                         + " value with `aws secretsmanager put-secret-value` before relying on this"
                                         + " stack.")
+                        .build();
+
+        // Block C: Stripe billing. Same CDK-provisioned-placeholder pattern as the two secrets
+        // above - the real Stripe restricted API key and webhook signing secret are only known
+        // once a real Stripe account/webhook endpoint exists, set post-deploy via
+        // `aws secretsmanager put-secret-value`, never baked into this stack.
+        Secret stripeApiKeySecret =
+                Secret.Builder.create(this, "StripeApiKeySecret")
+                        .secretName("aloapp/platform/stripe-api-key")
+                        .description(
+                                "Stripe restricted API key (rk_..., never a full secret key - stripe-best-practices)."
+                                        + " Placeholder value at creation - set the real value with `aws secretsmanager"
+                                        + " put-secret-value` before relying on this stack.")
+                        .build();
+        Secret stripeWebhookSigningSecret =
+                Secret.Builder.create(this, "StripeWebhookSigningSecret")
+                        .secretName("aloapp/platform/stripe-webhook-signing-secret")
+                        .description(
+                                "Stripe webhook endpoint signing secret (whsec_...), issued when the webhook"
+                                        + " endpoint is registered in the Stripe Dashboard/API pointing at this stack's"
+                                        + " /billing/webhook route. Placeholder value at creation - set the real value"
+                                        + " with `aws secretsmanager put-secret-value` before relying on this stack.")
                         .build();
 
         Map<String, String> commonEnv = new HashMap<>();
@@ -173,6 +197,68 @@ public class PlatformStack extends Stack {
         integrationsTable.grantWriteData(completeSetupFn);
         auditTable.grantWriteData(completeSetupFn);
         completeSetupFn.addToRolePolicy(writeUserSecrets);
+
+        // Block C: Stripe billing. Same platform-service Lambdas as auth/setup above - provider-
+        // agnostic, belongs alongside them rather than inside any one product's block. None of the
+        // 4 Lambdas here validate a JWT themselves (the Authorizer already did, except the public
+        // webhook route which isn't behind the Authorizer at all - see StripeWebhookLambdaHandler's
+        // javadoc), so none get JWT_SIGNING_KEY_SECRET_REF, matching Stage 4's setup Lambdas.
+        Map<String, String> billingEnv = new HashMap<>();
+        billingEnv.put("USERS_TABLE_NAME", usersTable.getTableName());
+        billingEnv.put("ENTITLEMENTS_TABLE_NAME", entitlementsTable.getTableName());
+        billingEnv.put("AUDIT_TABLE_NAME", auditTable.getTableName());
+        billingEnv.put("SUBSCRIPTIONS_TABLE_NAME", subscriptionsTable.getTableName());
+        billingEnv.put("STRIPE_EVENTS_TABLE_NAME", stripeEventsTable.getTableName());
+        billingEnv.put("STRIPE_API_KEY_SECRET_REF", stripeApiKeySecret.getSecretName());
+        billingEnv.put("STRIPE_WEBHOOK_SIGNING_SECRET_REF", stripeWebhookSigningSecret.getSecretName());
+        // Real Stripe Price ids are account-specific runtime data (C1) - not knowable at CDK-
+        // authoring time, so read from the environment `cdk deploy` itself runs in, exactly like
+        // nothing here ever hardcodes the real JWT signing key or Google OAuth client value either.
+        // Empty until the five Products/Prices are created in the real Stripe account; until then
+        // StripeProductCatalog correctly refuses every product as UNSUPPORTED_PRODUCT rather than
+        // silently misbehaving - see that class's javadoc.
+        billingEnv.put("STRIPE_PRICE_MAILCHIMP", envOrEmpty("STRIPE_PRICE_MAILCHIMP"));
+        billingEnv.put("STRIPE_PRICE_LUSHA", envOrEmpty("STRIPE_PRICE_LUSHA"));
+        billingEnv.put("STRIPE_PRICE_GMAIL", envOrEmpty("STRIPE_PRICE_GMAIL"));
+        billingEnv.put("STRIPE_PRICE_MEETING", envOrEmpty("STRIPE_PRICE_MEETING"));
+        billingEnv.put("STRIPE_PRICE_FULL_BUNDLE", envOrEmpty("STRIPE_PRICE_FULL_BUNDLE"));
+
+        Function createCheckoutSessionFn = authLambda("CreateCheckoutSessionFunction", "CreateCheckoutSessionLambdaHandler", billingEnv);
+        Function manageSubscriptionProductsFn =
+                authLambda("ManageSubscriptionProductsFunction", "ManageSubscriptionProductsLambdaHandler", billingEnv);
+        Function createPortalSessionFn = authLambda("CreatePortalSessionFunction", "CreatePortalSessionLambdaHandler", billingEnv);
+        Function stripeWebhookFn = authLambda("StripeWebhookFunction", "StripeWebhookLambdaHandler", billingEnv);
+
+        // Checkout: looks up the user's email, creates/reuses a Stripe Customer, writes the
+        // pre-confirmation Subscription placeholder row.
+        usersTable.grantReadData(createCheckoutSessionFn);
+        subscriptionsTable.grantReadWriteData(createCheckoutSessionFn);
+        auditTable.grantWriteData(createCheckoutSessionFn);
+        stripeApiKeySecret.grantRead(createCheckoutSessionFn);
+
+        // Manage products: only ever reads the existing subscription row to know current items -
+        // never writes it (the webhook is the only writer once a real subscription exists).
+        subscriptionsTable.grantReadData(manageSubscriptionProductsFn);
+        auditTable.grantWriteData(manageSubscriptionProductsFn);
+        stripeApiKeySecret.grantRead(manageSubscriptionProductsFn);
+
+        // Portal: read-only lookup of the Stripe Customer id.
+        subscriptionsTable.grantReadData(createPortalSessionFn);
+        auditTable.grantWriteData(createPortalSessionFn);
+        stripeApiKeySecret.grantRead(createPortalSessionFn);
+
+        // Webhook: the only Lambda that WRITES subscriptions/entitlements for billing, and the only
+        // one that needs the idempotency table and the webhook signing secret (not the API key
+        // permission set the other three share - it never calls Checkout/Portal/Subscription
+        // *write* endpoints itself, only Subscription *read* to resolve customer metadata and
+        // reconcile products... actually it does need API key read access too, for
+        // resolveUserIdForCustomer's Customer retrieval call).
+        subscriptionsTable.grantReadWriteData(stripeWebhookFn);
+        stripeEventsTable.grantReadWriteData(stripeWebhookFn);
+        entitlementsTable.grantReadWriteData(stripeWebhookFn);
+        auditTable.grantWriteData(stripeWebhookFn);
+        stripeApiKeySecret.grantRead(stripeWebhookFn);
+        stripeWebhookSigningSecret.grantRead(stripeWebhookFn);
 
         // F003: Mailchimp Lambdas. Neither validates JWTs itself or needs the signing-key secret -
         // the Authorizer already resolved userId before either of these is ever invoked.
@@ -317,6 +403,15 @@ public class PlatformStack extends Stack {
         Resource integrationsSetupToken = integrationsSetup.addResource("{token}");
         integrationsSetupToken.addMethod("GET", new LambdaIntegration(setupPageFn));
         integrationsSetupToken.addMethod("POST", new LambdaIntegration(completeSetupFn));
+
+        // Block C: Stripe billing. /billing/webhook is deliberately public - same reasoning as
+        // Gmail's OAuth callback and Stage 4's setup-page routes: Stripe cannot send a Bearer
+        // token, authenticity comes from signature verification inside the handler instead.
+        Resource billing = api.getRoot().addResource("billing");
+        billing.addResource("checkout").addMethod("POST", new LambdaIntegration(createCheckoutSessionFn), protectedRoute);
+        billing.addResource("products").addMethod("POST", new LambdaIntegration(manageSubscriptionProductsFn), protectedRoute);
+        billing.addResource("portal").addMethod("POST", new LambdaIntegration(createPortalSessionFn), protectedRoute);
+        billing.addResource("webhook").addMethod("POST", new LambdaIntegration(stripeWebhookFn));
 
         Resource gmail = api.getRoot().addResource("gmail");
         Resource gmailAccounts = gmail.addResource("accounts");
@@ -504,6 +599,37 @@ public class PlatformStack extends Stack {
                 .timeToLiveAttribute("expiresAtEpochSecond")
                 .removalPolicy(RemovalPolicy.RETAIN)
                 .build();
+    }
+
+    private Table subscriptionsTable() {
+        // Partition userId only - one Stripe Subscription per aloApp user (V1), multiple products
+        // as Subscription Items within it (see Subscription's javadoc for why).
+        return Table.Builder.create(this, "SubscriptionsTable")
+                .tableName("aloapp-subscriptions")
+                .partitionKey(Attribute.builder().name("userId").type(AttributeType.STRING).build())
+                .billingMode(BillingMode.PAY_PER_REQUEST)
+                .removalPolicy(RemovalPolicy.RETAIN)
+                .build();
+    }
+
+    private Table stripeEventsTable() {
+        // Partition eventId only - existence of the row IS the idempotency claim (C4). No native
+        // TTL configured deliberately for V1: unlike the short-lived OAuth-state/setup-session
+        // tables, keeping every processed webhook eventId is cheap and gives a permanent audit
+        // trail of exactly which Stripe events this stack has ever applied - revisit with a TTL
+        // once volume actually warrants it (see EPCC_PLAN.md's release-hardening checklist).
+        return Table.Builder.create(this, "StripeEventsTable")
+                .tableName("aloapp-stripe-events")
+                .partitionKey(Attribute.builder().name("eventId").type(AttributeType.STRING).build())
+                .billingMode(BillingMode.PAY_PER_REQUEST)
+                .removalPolicy(RemovalPolicy.RETAIN)
+                .build();
+    }
+
+    /** Real Stripe Price ids come from the `cdk deploy` invoker's own environment - never hardcoded (see the billingEnv comment above). */
+    private String envOrEmpty(String name) {
+        String value = System.getenv(name);
+        return value == null ? "" : value;
     }
 
     private Function authLambda(String id, String handlerSimpleClassName, Map<String, String> env) {

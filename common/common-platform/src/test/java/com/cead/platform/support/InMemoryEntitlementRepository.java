@@ -12,6 +12,7 @@ public class InMemoryEntitlementRepository implements EntitlementRepository {
 
     private final Map<String, Entitlement> byKey = new ConcurrentHashMap<>();
 
+    @Override
     public void save(Entitlement entitlement) {
         byKey.put(key(entitlement.userId(), entitlement.product()), entitlement);
     }

@@ -2,6 +2,12 @@ package com.cead.platform.lambda;
 
 import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyResponseEvent;
 import com.cead.platform.api.dto.PlatformErrorResponse;
+import com.cead.platform.domain.billing.BillingProductNotSupportedException;
+import com.cead.platform.domain.billing.InvalidProductChangeException;
+import com.cead.platform.domain.billing.InvalidWebhookSignatureException;
+import com.cead.platform.domain.billing.StripeApiException;
+import com.cead.platform.domain.billing.SubscriptionAlreadyExistsException;
+import com.cead.platform.domain.billing.SubscriptionNotFoundException;
 import com.cead.platform.domain.entitlement.EntitlementDeniedException;
 import com.cead.platform.domain.setup.UnsupportedSetupProviderException;
 import com.cead.platform.domain.token.InvalidAccessTokenException;
@@ -57,6 +63,27 @@ final class LambdaResponses {
         }
         if (e instanceof UnsupportedSetupProviderException) {
             return error(400, "UNSUPPORTED_PROVIDER", e.getMessage());
+        }
+        if (e instanceof BillingProductNotSupportedException) {
+            return error(400, "UNSUPPORTED_PRODUCT", e.getMessage());
+        }
+        if (e instanceof SubscriptionAlreadyExistsException) {
+            return error(409, "SUBSCRIPTION_ALREADY_EXISTS", e.getMessage());
+        }
+        if (e instanceof SubscriptionNotFoundException) {
+            return error(409, "SUBSCRIPTION_NOT_FOUND", e.getMessage());
+        }
+        if (e instanceof InvalidProductChangeException) {
+            return error(409, "INVALID_PRODUCT_CHANGE", e.getMessage());
+        }
+        if (e instanceof InvalidWebhookSignatureException) {
+            return error(400, "INVALID_WEBHOOK_SIGNATURE", "Webhook signature verification failed.");
+        }
+        if (e instanceof StripeApiException) {
+            // A real Stripe API call failed (network, or Stripe's own error) - 502 so Stripe's own
+            // webhook retry logic kicks in when this happens inside webhook processing, and so a
+            // client-facing checkout/portal/manage call is distinguishable from a validation error.
+            return error(502, "STRIPE_API_ERROR", "Stripe could not complete this request.");
         }
         return error(400, "VALIDATION_ERROR", "Request could not be processed.");
     }

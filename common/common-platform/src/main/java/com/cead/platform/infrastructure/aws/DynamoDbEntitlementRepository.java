@@ -27,4 +27,13 @@ public class DynamoDbEntitlementRepository implements EntitlementRepository {
                         table.getItem(Key.builder().partitionValue(userId.value()).sortValue(product).build()))
                 .map(item -> new Entitlement(userId, item.getProduct(), EntitlementStatus.valueOf(item.getStatus())));
     }
+
+    @Override
+    public void save(Entitlement entitlement) {
+        EntitlementItem item = new EntitlementItem();
+        item.setUserId(entitlement.userId().value());
+        item.setProduct(entitlement.product());
+        item.setStatus(entitlement.status().name());
+        table.putItem(item);
+    }
 }

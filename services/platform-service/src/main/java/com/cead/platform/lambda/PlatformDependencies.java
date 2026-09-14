@@ -5,6 +5,12 @@ import com.cead.platform.application.auth.LogoutUseCase;
 import com.cead.platform.application.auth.RefreshTokenService;
 import com.cead.platform.application.auth.RefreshUseCase;
 import com.cead.platform.application.auth.RegisterUserUseCase;
+import com.cead.platform.application.billing.CreateCheckoutSessionUseCase;
+import com.cead.platform.application.billing.CreatePortalSessionUseCase;
+import com.cead.platform.application.billing.ManageSubscriptionProductsUseCase;
+import com.cead.platform.application.billing.ProcessStripeWebhookUseCase;
+import com.cead.platform.application.billing.StripeGateway;
+import com.cead.platform.application.billing.StripeProductCatalog;
 import com.cead.platform.application.entitlement.EntitlementChecker;
 import com.cead.platform.application.setup.CompleteIntegrationSetupUseCase;
 import com.cead.platform.application.setup.CreateIntegrationSetupSessionUseCase;
@@ -13,6 +19,9 @@ import com.cead.platform.config.PlatformAwsProperties;
 import com.cead.platform.config.PlatformCatalogAwsProperties;
 import com.cead.platform.config.PlatformSetupAwsProperties;
 import com.cead.platform.domain.audit.AuditRepository;
+import com.cead.platform.domain.billing.StripeEventRepository;
+import com.cead.platform.domain.billing.SubscriptionRepository;
+import com.cead.platform.domain.entitlement.EntitlementRepository;
 import com.cead.platform.domain.integration.IntegrationMetadataRepository;
 import com.cead.platform.domain.secret.SecretStore;
 import com.cead.platform.domain.setup.SetupSessionRepository;
@@ -26,11 +35,15 @@ import com.cead.platform.infrastructure.aws.DynamoDbIntegrationMetadataRepositor
 import com.cead.platform.infrastructure.aws.DynamoDbRefreshTokenRepository;
 import com.cead.platform.infrastructure.aws.DynamoDbUserRepository;
 import com.cead.platform.infrastructure.aws.SecretsManagerSecretStore;
+import com.cead.platform.infrastructure.billing.DynamoDbStripeEventRepository;
+import com.cead.platform.infrastructure.billing.DynamoDbSubscriptionRepository;
+import com.cead.platform.infrastructure.billing.StripeApiGateway;
 import com.cead.platform.infrastructure.security.BCryptPasswordHasher;
 import com.cead.platform.infrastructure.setup.DynamoDbSetupSessionRepository;
 import com.cead.platform.infrastructure.token.JwtAccessTokenService;
 import com.cead.platform.infrastructure.token.SecureRandomRefreshTokenGenerator;
 import com.cead.platform.infrastructure.token.Sha256RefreshTokenHasher;
+import com.stripe.StripeClient;
 import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
@@ -60,6 +73,13 @@ final class PlatformDependencies {
     final SetupSessionRepository setupSessionRepository;
     final EntitlementChecker entitlementChecker;
     final AuditRepository auditRepository;
+    final UserRepository userRepository;
+    final CreateCheckoutSessionUseCase createCheckoutSessionUseCase;
+    final ManageSubscriptionProductsUseCase manageSubscriptionProductsUseCase;
+    final CreatePortalSessionUseCase createPortalSessionUseCase;
+    final ProcessStripeWebhookUseCase processStripeWebhookUseCase;
+    /** Resolved once at cold start, reused across warm invocations - passed per-request to {@link ProcessStripeWebhookUseCase#execute}. */
+    final String stripeWebhookSigningSecret;
 
     PlatformDependencies() {
         PlatformAwsProperties awsProperties =
@@ -80,10 +100,14 @@ final class PlatformDependencies {
 
         Clock clock = Clock.systemUTC();
 
-        // Stage 4's 3 setup-session Lambdas deliberately never get JWT_SIGNING_KEY_SECRET_REF in
-        // their CDK environment (see PlatformStack's setupEnv) - like every Mailchimp/Lusha/Gmail
-        // Lambda, they never validate a JWT themselves (the Authorizer already did that), so
-        // granting them read access to the signing-key secret would be an unnecessary IAM
+        // Needed by every non-auth Lambda too (billing looks up the user's email for Stripe) - not
+        // gated behind the JWT-signing-key check below, since resolving it needs no JWT key at all.
+        this.userRepository = new DynamoDbUserRepository(enhancedClient, awsProperties);
+
+        // Stage 4's 3 setup-session Lambdas (and now Stage/Block C's 4 billing Lambdas) deliberately
+        // never get JWT_SIGNING_KEY_SECRET_REF in their CDK environment - like every Mailchimp/
+        // Lusha/Gmail Lambda, they never validate a JWT themselves (the Authorizer already did
+        // that), so granting them read access to the signing-key secret would be an unnecessary IAM
         // broadening this project's least-privilege discipline (EPCC_PLAN.md §I3) forbids. The four
         // auth Lambdas (Register/Login/Refresh/Logout) always have the env var set via commonEnv,
         // so this branch is always taken for them - behavior there is unchanged. A handler that
@@ -91,9 +115,8 @@ final class PlatformDependencies {
         // NullPointerException on first use rather than this constructor's own fail-fast
         // IllegalStateException - an accepted tradeoff, since no handler that actually needs them
         // is ever deployed without the env var (verified by the CDK diff before every deploy).
-        String jwtSigningKey = resolveJwtSigningKeyIfConfigured(awsProperties.region());
+        String jwtSigningKey = resolveSecretOrEnv("JWT_SIGNING_KEY_SECRET_REF", "JWT_SIGNING_KEY", awsProperties.region());
         if (jwtSigningKey != null) {
-            UserRepository userRepository = new DynamoDbUserRepository(enhancedClient, awsProperties);
             RefreshTokenRepository refreshTokenRepository =
                     new DynamoDbRefreshTokenRepository(enhancedClient, awsProperties);
             PasswordHasher passwordHasher = new BCryptPasswordHasher();
@@ -137,7 +160,8 @@ final class PlatformDependencies {
         IntegrationMetadataRepository integrationMetadataRepository =
                 new DynamoDbIntegrationMetadataRepository(enhancedClient, awsProperties);
         SecretStore secretStore = new SecretsManagerSecretStore(SecretsManagerClient.builder().region(Region.of(awsProperties.region())).build());
-        this.entitlementChecker = new EntitlementChecker(new DynamoDbEntitlementRepository(enhancedClient, catalogProperties));
+        EntitlementRepository entitlementRepository = new DynamoDbEntitlementRepository(enhancedClient, catalogProperties);
+        this.entitlementChecker = new EntitlementChecker(entitlementRepository);
         this.auditRepository = new DynamoDbAuditRepository(enhancedClient, catalogProperties);
         this.setupSessionRepository = new DynamoDbSetupSessionRepository(enhancedClient, setupProperties, clock);
 
@@ -145,11 +169,41 @@ final class PlatformDependencies {
                 new CreateIntegrationSetupSessionUseCase(setupSessionRepository, entitlementChecker, clock);
         this.completeIntegrationSetupUseCase =
                 new CompleteIntegrationSetupUseCase(setupSessionRepository, integrationMetadataRepository, secretStore);
+
+        // Block C: Stripe billing. Same "resolve via Secrets Manager ref, fall back to a plain env
+        // var for local testing" pattern as the JWT signing key above - one real secret store
+        // mechanism, not a second one invented for Stripe.
+        String stripeApiKey = resolveSecretOrEnv("STRIPE_API_KEY_SECRET_REF", "STRIPE_API_KEY", awsProperties.region());
+        this.stripeWebhookSigningSecret = resolveSecretOrEnv("STRIPE_WEBHOOK_SIGNING_SECRET_REF", "STRIPE_WEBHOOK_SIGNING_SECRET", awsProperties.region());
+        StripeGateway stripeGateway = new StripeApiGateway(new StripeClient(stripeApiKey == null ? "sk_not_configured" : stripeApiKey));
+        StripeProductCatalog stripeProductCatalog =
+                new StripeProductCatalog(
+                        System.getenv("STRIPE_PRICE_MAILCHIMP"),
+                        System.getenv("STRIPE_PRICE_LUSHA"),
+                        System.getenv("STRIPE_PRICE_GMAIL"),
+                        System.getenv("STRIPE_PRICE_MEETING"),
+                        System.getenv("STRIPE_PRICE_FULL_BUNDLE"));
+        SubscriptionRepository subscriptionRepository = new DynamoDbSubscriptionRepository(enhancedClient, System.getenv("SUBSCRIPTIONS_TABLE_NAME"));
+        StripeEventRepository stripeEventRepository = new DynamoDbStripeEventRepository(enhancedClient, System.getenv("STRIPE_EVENTS_TABLE_NAME"));
+
+        this.createCheckoutSessionUseCase =
+                new CreateCheckoutSessionUseCase(subscriptionRepository, stripeGateway, stripeProductCatalog, clock);
+        this.manageSubscriptionProductsUseCase =
+                new ManageSubscriptionProductsUseCase(subscriptionRepository, stripeGateway, stripeProductCatalog);
+        this.createPortalSessionUseCase = new CreatePortalSessionUseCase(subscriptionRepository, stripeGateway);
+        this.processStripeWebhookUseCase =
+                new ProcessStripeWebhookUseCase(
+                        stripeGateway, stripeEventRepository, subscriptionRepository, entitlementRepository, stripeProductCatalog, auditRepository, clock);
     }
 
-    /** @return the configured signing key, or null if this Lambda has neither env var set (Stage 4's 3 setup Lambdas). */
-    private static String resolveJwtSigningKeyIfConfigured(String region) {
-        String secretRef = System.getenv("JWT_SIGNING_KEY_SECRET_REF");
+    /**
+     * Resolves a secret from Secrets Manager (preferred - {@code secretRefEnvVar} names which
+     * secret) or a plain env var (local testing only), returning null if this Lambda has neither
+     * set - the caller decides whether that's fine (Stage 4's setup Lambdas, Block C's billing
+     * Lambdas) or should skip the dependent beans entirely (the four auth Lambdas' JWT key).
+     */
+    private static String resolveSecretOrEnv(String secretRefEnvVar, String plainEnvVar, String region) {
+        String secretRef = System.getenv(secretRefEnvVar);
         if (secretRef != null && !secretRef.isBlank()) {
             // Same Secrets Manager mechanism already approved for provider credentials (F002 §8) -
             // not a new AWS storage choice, just one more secret in the same store.
@@ -158,7 +212,7 @@ final class PlatformDependencies {
                         .secretString();
             }
         }
-        String plain = System.getenv("JWT_SIGNING_KEY");
+        String plain = System.getenv(plainEnvVar);
         return (plain == null || plain.isBlank()) ? null : plain;
     }
 

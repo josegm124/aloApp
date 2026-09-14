@@ -79,6 +79,15 @@
             <artifactId>secretsmanager</artifactId>
         </dependency>
 
+        <!-- Stage: Stripe billing (infrastructure/billing only - the StripeGateway port stays in
+             application/billing, same "no AWS SDK in domain/application" isolation this module
+             already applies to infrastructure/aws). -->
+        <dependency>
+            <groupId>com.stripe</groupId>
+            <artifactId>stripe-java</artifactId>
+            <version>${stripe.version}</version>
+        </dependency>
+
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>

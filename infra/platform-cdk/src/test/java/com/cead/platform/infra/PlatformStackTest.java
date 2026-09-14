@@ -23,11 +23,11 @@ class PlatformStackTest {
     }
 
     @Test
-    void createsExactlyEightDynamoDbTablesOnDemandBilling() {
+    void createsExactlyTenDynamoDbTablesOnDemandBilling() {
         Template template = synthesize();
         // Users, RefreshTokens, Integrations (F002) + Entitlements, Usage, Audit (F003) +
-        // GmailOAuthState (F004) + SetupSessions (Stage 4).
-        template.resourceCountIs("AWS::DynamoDB::Table", 8);
+        // GmailOAuthState (F004) + SetupSessions (Stage 4) + Subscriptions, StripeEvents (Block C).
+        template.resourceCountIs("AWS::DynamoDB::Table", 10);
         template.hasResourceProperties("AWS::DynamoDB::Table", Map.of("BillingMode", "PAY_PER_REQUEST"));
     }
 
@@ -44,25 +44,27 @@ class PlatformStackTest {
     }
 
     @Test
-    void createsTwentyOneLambdaFunctions() {
+    void createsTwentyFiveLambdaFunctions() {
         Template template = synthesize();
         // register, login, refresh, logout, authorizer (F002) + mailchimp export, import (F003) +
         // 7 gmail functions (F004): accounts, messages, message-by-id, search, connect,
         // disconnect, oauth-callback + 4 lusha functions (F005): usage, search, reveal-quote,
-        // reveal + 3 Stage 4 functions: create-setup-session, setup-page, complete-setup.
-        template.resourceCountIs("AWS::Lambda::Function", 21);
+        // reveal + 3 Stage 4 functions: create-setup-session, setup-page, complete-setup + 4
+        // Block C functions: checkout, manage-products, portal, webhook.
+        template.resourceCountIs("AWS::Lambda::Function", 25);
     }
 
     @Test
-    void sevenRoutesRemainPublic() {
+    void eightRoutesRemainPublic() {
         Template template = synthesize();
         // The 4 auth routes (F002) + gmail/oauth/callback, deliberately public (F004 §6) + the
         // Stage 4 setup-page GET/POST (deliberately public too - see
-        // IntegrationSetupPageLambdaHandler's javadoc).
+        // IntegrationSetupPageLambdaHandler's javadoc) + Block C's /billing/webhook (deliberately
+        // public too - see StripeWebhookLambdaHandler's javadoc).
         var noneMethods =
                 template.findResources(
                         "AWS::ApiGateway::Method", Map.of("Properties", Map.of("AuthorizationType", "NONE")));
-        assertThat(noneMethods).hasSize(7);
+        assertThat(noneMethods).hasSize(8);
     }
 
     /**
@@ -79,7 +81,7 @@ class PlatformStackTest {
     }
 
     @Test
-    void allProtectedMailchimpGmailLushaAndSetupMethodsReferenceTheAuthorizerAndRequireCustomAuth() {
+    void allProtectedRoutesReferenceTheAuthorizerAndRequireCustomAuth() {
         Template template = synthesize();
         var customAuthMethods =
                 template.findResources(
@@ -89,19 +91,21 @@ class PlatformStackTest {
                                 Map.of("AuthorizationType", "CUSTOM", "AuthorizerId", Match.anyValue())));
         // Mailchimp: export, import (F003). Gmail: accounts (GET), connect (POST), disconnect
         // (DELETE), messages (GET), message-by-id (GET), search (GET) (F004) - oauth/callback is
-        // deliberately excluded, see sevenRoutesRemainPublic. Lusha: usage (GET), search (POST),
+        // deliberately excluded, see eightRoutesRemainPublic. Lusha: usage (GET), search (POST),
         // reveal/quote (POST), reveal (POST) (F005) - all four protected, none public. Stage 4:
         // POST /integrations/{provider}/setup (protected - mints a link); its {token} sub-resource
-        // is deliberately public, see sevenRoutesRemainPublic.
-        assertThat(customAuthMethods).hasSize(13);
+        // is deliberately public, see eightRoutesRemainPublic. Block C: checkout, products, portal
+        // (protected); webhook is deliberately public, see eightRoutesRemainPublic.
+        assertThat(customAuthMethods).hasSize(16);
     }
 
     @Test
-    void createsExactlyTwoSecrets() {
+    void createsExactlyFourSecrets() {
         Template template = synthesize();
-        // jwt-signing-key (F002) + google-oauth-client (F004) - both CDK-provisioned placeholders,
-        // real values set post-deploy.
-        template.resourceCountIs("AWS::SecretsManager::Secret", 2);
+        // jwt-signing-key (F002) + google-oauth-client (F004) + stripe-api-key,
+        // stripe-webhook-signing-secret (Block C) - all four CDK-provisioned placeholders, real
+        // values set post-deploy.
+        template.resourceCountIs("AWS::SecretsManager::Secret", 4);
     }
 
     /**
