@@ -285,6 +285,24 @@ export function createServer({ mode, localApiBaseUrl, jarPath, javaBin, saasClie
     );
 
     server.tool(
+      "get_setup_link",
+      "Stage 4: mints a one-time link the user opens in their own browser to connect their Lusha " +
+        "API key directly to aloApp. This server (and the LLM/MCP layer generally) never sees or " +
+        "handles the credential itself — only this link. The link expires in a few minutes and can " +
+        "only be used once; if the user doesn't complete it in time, call this again for a fresh " +
+        "one. Requires an active Lusha entitlement (subscribe first if this returns " +
+        "ENTITLEMENT_DENIED). Tell the user to open the returned setupUrl themselves.",
+      {},
+      async () => {
+        try {
+          return toolText(await saasClient.call("POST", "/integrations/lusha/setup", undefined, 15_000));
+        } catch (err) {
+          return toolError(err);
+        }
+      },
+    );
+
+    server.tool(
       "reveal_contacts",
       "SPENDS REAL LUSHA CREDITS. Reveals the requested fields for the given contacts. Requires " +
         "confirmSpend: true — set this only after the user has seen a quote_contact_reveal estimate " +

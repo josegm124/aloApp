@@ -202,6 +202,29 @@ export function createServer({ mode, localApiBaseUrl, jarPath, javaBin, saasClie
     async () => toolText(await callApi("GET", "/api/v1/system/configuration")),
   );
 
+  // SaaS-only (Stage 4): local mode has no entitlements/setup-session concept, so this tool is
+  // simply not registered there - same "never execute in the other mode" guarding as
+  // ensure_api_running above, just the opposite condition.
+  if (mode === "saas") {
+    server.tool(
+      "get_setup_link",
+      "Stage 4: mints a one-time link the user opens in their own browser to connect their " +
+        "Mailchimp API key directly to aloApp. This server (and the LLM/MCP layer generally) " +
+        "never sees or handles the credential itself — only this link. The link expires in a few " +
+        "minutes and can only be used once; if the user doesn't complete it in time, call this " +
+        "again for a fresh one. Requires an active Mailchimp entitlement (subscribe first if this " +
+        "returns ENTITLEMENT_DENIED). Tell the user to open the returned setupUrl themselves.",
+      {},
+      async () => {
+        try {
+          return toolText(await saasClient.call("POST", "/integrations/mailchimp/setup", undefined, 15_000));
+        } catch (err) {
+          return toolError(err.body ?? { message: err.message });
+        }
+      },
+    );
+  }
+
   server.tool(
     "export_all_campaigns",
     "Starts a background job that downloads statistics for every Mailchimp campaign matching " +

@@ -1330,7 +1330,7 @@ STAGE_3_STATUS = COMPLETE / FROZEN
 Not part of this stage, carried forward unchanged: `GOOGLE_OAUTH_STATUS = PLACEHOLDER`,
 `GMAIL_REAL_E2E = BLOCKED_PENDING_GOOGLE_OAUTH_CLIENT`. Stage 4 (credential onboarding) is next.
 
-## 18. Stage 4 — Credential onboarding backend — BACKEND_IMPLEMENTED / AWAITING_DEPLOY_AUTHORIZATION (2026-09-14)
+## 18. Stage 4 — Credential onboarding — STAGE_4_STATUS = COMPLETE / FROZEN (2026-09-14)
 
 Implements the already-closed architecture: `POST /integrations/{provider}/setup` (protected,
 requires an active entitlement) mints a short-lived single-use link; a real browser follows it to
@@ -1351,12 +1351,35 @@ live stack reviewed - every existing Lambda shows `Code.S3Key` only, every new I
 resource-scoped (no bare wildcards), only the API Gateway Deployment snapshot is replaced
 (standard/expected, not data-affecting).
 
-**Not verified:** nothing has been deployed. `STAGE_4_BACKEND` stays `BACKEND_IMPLEMENTED /
-AWAITING_DEPLOY_AUTHORIZATION`, not `COMPLETE / FROZEN`, until a user-authorized `cdk deploy` and a
-real E2E check against the live API - the same evidence bar Stage 2/3 both required. MCP
-`get_setup_link` (B4) is also not yet wired into `lusha-mcp`/`mailchimp-mcp`.
+**Deploy, and two real bugs found + fixed during verification (2026-09-14).** The user authorized
+the deploy after a fresh `cdk diff` re-review (byte-identical to the one above). Deploy succeeded,
+but real E2E testing (controlled data, no real providers) caught two genuine regressions, each
+diagnosed via CloudWatch, fixed, and redeployed separately with its own fresh authorization:
+
+1. **BOOT-INF nesting reappeared** (`ClassNotFoundException` on `LushaUsageLambdaHandler`) - the
+   `-aws.jar` files for this deploy were built via a non-clean `mvn package -DskipTests`, not the
+   `mvn clean verify` this project's own §M discipline requires; the Stage 2 pom.xml fix was
+   completely intact, a clean rebuild from the identical source produced a correct jar. Fixed by
+   rebuilding and redeploying all four Lambda-producing services via `mvn clean verify` (each
+   re-passing its own `LambdaAwsArtifactPackagingIT`).
+2. **`PlatformDependencies` unconditionally required `JWT_SIGNING_KEY_SECRET_REF`**, which Stage
+   4's 3 new setup Lambdas deliberately don't have (they never validate a JWT - the Authorizer
+   already did, matching every other product Lambda in this stack). Rejected the "just widen IAM"
+   fix as inconsistent with this project's least-privilege discipline; fixed by making the
+   JWT-signing-key-dependent bean construction conditional on the env var's presence instead.
+
+Full diagnosis, evidence, and the live re-verification (Stage 3 regression-free after both
+redeploys; Stage 4's own 20-assertion E2E all PASS) is in `epcc-progress.md`.
+
+**MCP `get_setup_link` (B4)**, added purely additively to `lusha-mcp`/`mailchimp-mcp` (not Gmail,
+B7) - verified both via a real `@modelcontextprotocol/sdk` client against the live deployed API,
+not just unit tests, returning a valid `setupUrl` with zero secret/token leakage.
 
 ```
-STAGE_4_BACKEND = BACKEND_IMPLEMENTED / AWAITING_DEPLOY_AUTHORIZATION
+STAGE_4_BACKEND_DEPLOY = PASS
+STAGE_4_BACKEND_E2E = PASS
+STAGE_4_MCP_SETUP_TOOLS = PASS
+STAGE_4_BACKEND = COMPLETE
+STAGE_4_STATUS = COMPLETE / FROZEN
 STAGE_4_PROVIDER_REAL_VALIDATION = DEFERRED_TO_PRODUCTION_ACCEPTANCE
 ```

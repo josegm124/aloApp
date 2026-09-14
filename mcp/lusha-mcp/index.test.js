@@ -40,6 +40,31 @@ for (const code of ["CREDIT_CONFIRMATION_REQUIRED", "CREDIT_COST_CHANGED", "PROV
   });
 }
 
+test("get_setup_link (Stage 4) calls POST /integrations/lusha/setup and passes the response through unchanged", async (t) => {
+  const saasClient = fakeSaasClient(() => ({ setupUrl: "https://api.example.com/prod/integrations/lusha/setup/rawtoken123" }));
+  const { client, server } = await connect({ mode: "saas", saasClient });
+  t.after(async () => { await client.close(); await server.close(); });
+
+  const result = await client.callTool({ name: "get_setup_link", arguments: {} });
+
+  assert.ok(!result.isError, JSON.stringify(result));
+  assert.equal(saasClient.calls[0].method, "POST");
+  assert.equal(saasClient.calls[0].path, "/integrations/lusha/setup");
+  assert.deepEqual(resultJson(result), { setupUrl: "https://api.example.com/prod/integrations/lusha/setup/rawtoken123" });
+});
+
+test("get_setup_link surfaces ENTITLEMENT_DENIED unchanged, without inventing a credential", async (t) => {
+  const body = { success: false, error: { code: "ENTITLEMENT_DENIED", message: "No active LUSHA entitlement for this account." } };
+  const saasClient = fakeSaasClient(() => { const error = new Error("backend"); error.body = body; throw error; });
+  const { client, server } = await connect({ mode: "saas", saasClient });
+  t.after(async () => { await client.close(); await server.close(); });
+
+  const result = await client.callTool({ name: "get_setup_link", arguments: {} });
+
+  assert.equal(result.isError, true);
+  assert.deepEqual(resultJson(result), body);
+});
+
 /** Connects a real Client to a real McpServer built by createServer(), over an in-memory transport. */
 async function connect(opts) {
   const server = createServer(opts);
@@ -64,14 +89,21 @@ function resultJson(result) {
   return JSON.parse(result.content[0].text);
 }
 
-test("saas mode exposes exactly the four approved tools - no combined/wrapper tools", async () => {
+test("saas mode exposes exactly the five approved tools - no combined/wrapper tools", async () => {
   const saasClient = fakeSaasClient(() => ({ success: true }));
   const { client } = await connect({ mode: "saas", saasClient });
 
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name).sort();
 
-  assert.deepEqual(names, ["get_credit_usage", "quote_contact_reveal", "reveal_contacts", "search_contacts"]);
+  // Stage 4 added get_setup_link additively - the original four F003/F005 tools are unchanged.
+  assert.deepEqual(names, [
+    "get_credit_usage",
+    "get_setup_link",
+    "quote_contact_reveal",
+    "reveal_contacts",
+    "search_contacts",
+  ]);
 });
 
 test("search_contacts calls POST /lusha/search and passes the response through unchanged", async () => {

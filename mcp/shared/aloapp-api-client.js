@@ -50,7 +50,7 @@ export function createAloAppApiClient({
     _session: session, // Test seam; never included in a tool result.
     async call(method, path, body, timeoutMs = 30_000) {
       // Paths are adapter-owned, never absolute URLs, auth endpoints or traversal.
-      if (typeof path !== "string" || !/^\/(?:lusha|gmail|mailchimp|api\/v1\/(?:lusha|gmail|mailchimp|system))(?:\/|$)/.test(path) ||
+      if (typeof path !== "string" || !/^\/(?:lusha|gmail|mailchimp|integrations|api\/v1\/(?:lusha|gmail|mailchimp|system))(?:\/|$)/.test(path) ||
           path.includes("\\") || /(?:^|\/)\.\.?(?:\/|$)/.test(path) || /%2e|%2f|%5c/i.test(path.split("?")[0])) {
         throw new Error("Invalid aloApp product API path.");
       }

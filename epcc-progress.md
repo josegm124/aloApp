@@ -1831,3 +1831,45 @@ STAGE_4_STATUS = IN_PROGRESS
 ```
 
 Not yet done: MCP `get_setup_link` for `mailchimp-mcp`/`lusha-mcp` (B4) - next.
+
+## Stage 4 — CLOSED: STAGE_4_STATUS = COMPLETE / FROZEN (2026-09-14)
+
+Added `get_setup_link` to `lusha-mcp` and `mailchimp-mcp` (B4), purely additively - no existing
+tool's behavior, schema, or route changed (`git diff --stat`: 42 insertions, 1 deletion across the
+two adapters plus the shared client, and that one deletion is the single regex line in
+`mcp/shared/aloapp-api-client.js` widened from `(?:lusha|gmail|mailchimp|api\/v1\/...)` to also
+allow `integrations` as a path prefix - a strict superset, nothing existing narrowed). Gmail
+intentionally never gets this tool (B7 - keeps its own OAuth connect flow).
+
+`get_setup_link` takes no arguments, calls `POST /integrations/{provider}/setup` through the same
+shared `saasClient` every other SaaS-mode tool already uses, and relays the backend's `{setupUrl}`
+(or structured error, e.g. `ENTITLEMENT_DENIED`) verbatim - the tool never touches, stores, or
+forwards a credential, only a link. In mailchimp-mcp it's registered only in `saas` mode (mirrors
+how `ensure_api_running` is local-mode-only, just the opposite condition) since local mode has no
+entitlement/setup-session concept at all; in lusha-mcp it lives alongside the other four saas-only
+tools inside that file's existing `if (mode === "saas")` block.
+
+**Tests:** 4 new unit tests (2 per adapter: happy path calls the correct path and relays the
+response unchanged; `ENTITLEMENT_DENIED` surfaces unchanged without the tool inventing anything) +
+1 new "saas-mode-only" regression test in mailchimp-mcp. One pre-existing lusha-mcp regression test
+(`saas mode exposes exactly the four approved tools`) was updated to five, since it now legitimately
+needs to - the four original tools it protects are completely untouched. `lusha-mcp` 22/22,
+`mailchimp-mcp` 10/10, `gmail-mcp` 6/6 (confirming the shared-client regex widening didn't affect
+it), `mcp/shared` 11/11 - all passing.
+
+**Real MCP client verification against the live deployed API** (not just unit tests): a real
+`@modelcontextprotocol/sdk` `Client` + `StdioClientTransport`, spawning the real `lusha-mcp`/
+`mailchimp-mcp` processes in `ALOAPP_MODE=saas` exactly as an LLM client would, using the Stage 3
+E2E user's real session (fresh login, fresh `RUN_ID`, never printing the password/tokens). Both
+adapters: `tools/list` includes `get_setup_link`; `tools/call` returns `isError=false` and a
+`setupUrl` matching `https://.../integrations/{provider}/setup/{token}`; zero secret/token leakage
+in the response or captured stderr.
+
+```
+STAGE_4_MCP_SETUP_TOOLS = PASS
+STAGE_4_BACKEND = COMPLETE
+STAGE_4_STATUS = COMPLETE / FROZEN
+STAGE_4_PROVIDER_REAL_VALIDATION = DEFERRED_TO_PRODUCTION_ACCEPTANCE
+```
+
+Stripe/subscriptions (Block C) is next - not started.

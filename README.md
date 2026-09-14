@@ -1,25 +1,29 @@
 # aloApp
 
 **SaaS status (2026-09-14):** F001–F005 core backend, Stage 1 production MCP/shared auth, Stage 2
-AWS deployment, and Stage 3 backend/authorization/MCP flow verification are all COMPLETE / FROZEN.
-`AloAppPlatformStack` is deployed and live (account 830814652644, us-east-1) - 18 Lambdas, 7
-DynamoDB tables, 2 Secrets Manager secrets, 1 API Gateway REST API with a TOKEN authorizer. Auth is
-verified end-to-end against the live API (register/login/JWT issuance/refresh-token persistence),
-and the full MCP client → adapter → auth/session → API Gateway → Authorizer → entitlement → Lambda
-path is verified end-to-end for Lusha, Mailchimp, and Gmail using a real (no-mocks)
-`@modelcontextprotocol/sdk` client against the live deployment. See
+AWS deployment, Stage 3 backend/authorization/MCP flow verification, and Stage 4 credential
+onboarding are all COMPLETE / FROZEN. `AloAppPlatformStack` is deployed and live (account
+830814652644, us-east-1) - 21 Lambdas, 8 DynamoDB tables, 2 Secrets Manager secrets, 1 API Gateway
+REST API with a TOKEN authorizer. Auth is verified end-to-end against the live API
+(register/login/JWT issuance/refresh-token persistence), the full MCP client → adapter →
+auth/session → API Gateway → Authorizer → entitlement → Lambda path is verified end-to-end for
+Lusha, Mailchimp, and Gmail using a real (no-mocks) `@modelcontextprotocol/sdk` client against the
+live deployment, and Mailchimp/Lusha users can mint a one-time link (`get_setup_link`) to connect
+their own provider API key directly to aloApp - verified end-to-end with controlled test data
+(never a real provider credential). See
 [EPCC_PLAN.md §15](EPCC_PLAN.md#15-stage-1--production-mcp-and-shared-aloapp-sessions--complete--frozen),
-[§16](EPCC_PLAN.md#16-stage-2--aws-dev-deployment--stage_2_status--complete--frozen), and
-[§17](EPCC_PLAN.md#17-stage-3--backendauthorizationmcp-flow-verification--stage_3_status--complete--frozen)
+[§16](EPCC_PLAN.md#16-stage-2--aws-dev-deployment--stage_2_status--complete--frozen),
+[§17](EPCC_PLAN.md#17-stage-3--backendauthorizationmcp-flow-verification--stage_3_status--complete--frozen),
+and [§18](EPCC_PLAN.md#18-stage-4--credential-onboarding--stage_4_status--complete--frozen)
 and [shared MCP sessions](mcp/shared/README.md) for details. Each independently launched MCP
 configuration requires its own F001 login/token family and stable session identity. The
 local-domain orientation below predates the SaaS additions.
 
-**Open, not a Stage 3 gap:** `aloapp/platform/google-oauth-client` remains a placeholder - a real
+**Open, not a Stage 3/4 gap:** `aloapp/platform/google-oauth-client` remains a placeholder - a real
 Google Cloud OAuth client has not been provisioned, so live Gmail E2E against the real provider is
 blocked pending that. Real-provider validation for all three products (real Mailchimp account, real
 Lusha credits, real Google OAuth/Gmail inbox) is deliberately deferred to the production acceptance
-test, not part of Stage 3. See [`infra/platform-cdk/README.md`](infra/platform-cdk/README.md) for
+test, not part of Stage 3 or Stage 4. See [`infra/platform-cdk/README.md`](infra/platform-cdk/README.md) for
 exact status.
 
 Four independent product domains, each split into single-responsibility modules with its own

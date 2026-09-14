@@ -127,3 +127,36 @@ test("saas mode never calls fetch directly - only the injected saasClient", asyn
     globalThis.fetch = originalFetch;
   }
 });
+
+test("get_setup_link (Stage 4) is only registered in saas mode", async () => {
+  const { client } = await connect({
+    mode: "local", localApiBaseUrl: "http://localhost:8080", jarPath: "/nonexistent.jar", javaBin: "/nonexistent/java",
+  });
+  const { tools } = await client.listTools();
+  assert.ok(!tools.some((t) => t.name === "get_setup_link"));
+});
+
+test("get_setup_link calls POST /integrations/mailchimp/setup and passes the response through unchanged", async (t) => {
+  const saasClient = fakeSaasClient(() => ({ setupUrl: "https://api.example.com/prod/integrations/mailchimp/setup/rawtoken123" }));
+  const { client, server } = await connect({ mode: "saas", saasClient });
+  t.after(async () => { await client.close(); await server.close(); });
+
+  const result = await client.callTool({ name: "get_setup_link", arguments: {} });
+
+  assert.ok(!result.isError, JSON.stringify(result));
+  assert.equal(saasClient.calls[0].method, "POST");
+  assert.equal(saasClient.calls[0].path, "/integrations/mailchimp/setup");
+  assert.deepEqual(resultJson(result), { setupUrl: "https://api.example.com/prod/integrations/mailchimp/setup/rawtoken123" });
+});
+
+test("get_setup_link surfaces ENTITLEMENT_DENIED unchanged, without inventing a credential", async (t) => {
+  const body = { success: false, error: { code: "ENTITLEMENT_DENIED", message: "No active MAILCHIMP entitlement for this account." } };
+  const saasClient = fakeSaasClient(() => { const error = new Error("backend"); error.body = body; throw error; });
+  const { client, server } = await connect({ mode: "saas", saasClient });
+  t.after(async () => { await client.close(); await server.close(); });
+
+  const result = await client.callTool({ name: "get_setup_link", arguments: {} });
+
+  assert.equal(result.isError, true);
+  assert.deepEqual(resultJson(result), body);
+});
