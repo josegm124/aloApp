@@ -210,7 +210,13 @@ public class PlatformStack extends Stack {
         billingEnv.put("SUBSCRIPTIONS_TABLE_NAME", subscriptionsTable.getTableName());
         billingEnv.put("STRIPE_EVENTS_TABLE_NAME", stripeEventsTable.getTableName());
         billingEnv.put("STRIPE_API_KEY_SECRET_REF", stripeApiKeySecret.getSecretName());
-        billingEnv.put("STRIPE_WEBHOOK_SIGNING_SECRET_REF", stripeWebhookSigningSecret.getSecretName());
+        // Deliberately NOT in the shared billingEnv (unlike the API key, which all 4 need): only
+        // StripeWebhookFunction ever verifies a webhook signature, and only its role gets
+        // stripeWebhookSigningSecret.grantRead below. Putting this ref in the shared map while only
+        // one of the four functions holds the matching IAM grant crashed the other three at cold
+        // start (PlatformDependencies eagerly resolves every secret ref it's given) - a real bug
+        // found during Block C's live E2E run, fixed by scoping the env var the same way
+        // JWT_SIGNING_KEY_SECRET_REF is already scoped to only the Lambdas that hold its grant.
         // Real Stripe Price ids are account-specific runtime data (C1) - not knowable at CDK-
         // authoring time, so read from the environment `cdk deploy` itself runs in, exactly like
         // nothing here ever hardcodes the real JWT signing key or Google OAuth client value either.
@@ -228,6 +234,7 @@ public class PlatformStack extends Stack {
                 authLambda("ManageSubscriptionProductsFunction", "ManageSubscriptionProductsLambdaHandler", billingEnv);
         Function createPortalSessionFn = authLambda("CreatePortalSessionFunction", "CreatePortalSessionLambdaHandler", billingEnv);
         Function stripeWebhookFn = authLambda("StripeWebhookFunction", "StripeWebhookLambdaHandler", billingEnv);
+        stripeWebhookFn.addEnvironment("STRIPE_WEBHOOK_SIGNING_SECRET_REF", stripeWebhookSigningSecret.getSecretName());
 
         // Checkout: looks up the user's email, creates/reuses a Stripe Customer, writes the
         // pre-confirmation Subscription placeholder row.

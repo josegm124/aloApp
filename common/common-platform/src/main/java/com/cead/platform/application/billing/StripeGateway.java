@@ -36,7 +36,13 @@ public interface StripeGateway {
     /** Reads the {@code aloapp_user_id} metadata stamped by {@link #ensureCustomer} - empty if the customer is unrecognized (never ours). */
     Optional<UserId> resolveUserIdForCustomer(String stripeCustomerId);
 
-    CheckoutSessionInfo createCheckoutSession(String customerId, String priceId, String successUrl, String cancelUrl);
+    /**
+     * {@code clientReferenceId} is stamped onto the Stripe Checkout Session so a
+     * {@code checkout.session.completed} webhook event can resolve back to this user directly from
+     * the event payload - callers always pass the userId.
+     */
+    CheckoutSessionInfo createCheckoutSession(
+            String customerId, String priceId, String successUrl, String cancelUrl, String clientReferenceId);
 
     /** @return the Customer Portal URL the caller should redirect the browser to. */
     String createPortalSession(String customerId, String returnUrl);

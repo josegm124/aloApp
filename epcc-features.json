@@ -4,9 +4,12 @@
   "_planApprovedAt": "2026-09-12T00:00:00Z",
   "_revisedAt": "2026-09-12T00:00:00Z",
   "_revisionNote": "v2: locked JWT/refresh-token design, API Gateway Lambda Authorizer boundary, repository-implementation pattern, common-platform scope, SaaS filesystem rule, production MCP rule. Old F002 (Mailchimp Lambda Skeleton) renumbered to F003 and expanded into the full reference vertical slice. Old F003 (Gmail) renumbered to F004. New F002 (Minimal AWS Control Plane) inserted between them. v3: closed the 5 remaining decisions (KMS = AWS-managed key no CMK, DynamoDB = separate tables per entity with a 7-table roadmap, token TTLs 15min/30days final, public auth routes clarified as gateway-boundary-only not unauthenticated, Lambda Authorizer caching disabled TTL=0). No architecture decisions remain open for F001/F002. READY FOR F001 IMPLEMENTATION.",
-  "_modifiableFields": ["status", "subtasks[].status"],
+  "_modifiableFields": [
+    "status",
+    "subtasks[].status"
+  ],
   "_planReference": "EPCC_PLAN.md",
-  "_currentStatusNote": "2026-09-13: F001/F002/F003 backend/F004 backend/F004A/F005 core backend are COMPLETE / FROZEN. Historical notes below describe earlier sessions; _stage1 and EPCC_PLAN.md section 15 supersede their production-MCP and portal/onboarding status. Feature definitions and frozen backend code were preserved.",
+  "_currentStatusNote": "2026-09-15: F001/F002/F003 backend/F004 backend/F004A/F005 core backend and Block C (Stripe Billing/Payments) are all COMPLETE / FROZEN, deployed and live-E2E-verified in AWS DEV + Stripe TEST MODE. Historical notes below describe earlier sessions; _stage1-_stage4 and _blockC supersede their respective areas' status. Next stage: WEB_V1 (not started).",
   "_stage1": {
     "status": "COMPLETE / FROZEN",
     "completedAt": "2026-09-13",
@@ -15,22 +18,104 @@
     "cache": "Replaceable SessionStore with FileSessionStore. OS-user state directory; SHA-256(JSON([normalized HTTPS API endpoint, adapter, ALOAPP_SESSION_ID])) namespace. Atomic exclusive temporary write/fsync/close/rename; Unix directories 0700 and files 0600. Cached rotated tokens beat all bootstrap values; cache-only startup supported.",
     "invalidSession": "Durable token-free refreshing marker before submission; rejected/malformed/ambiguous refresh or post-response persistence failure requires reauthentication. Invalid/corrupt/unreadable/missing authoritative state never falls back to bootstrap. Recovery uses a NEW independent login family and NEW session ID. SESSION_REAUTHENTICATION_REQUIRED is surfaced without tokens.",
     "concurrency": "One in-flight refresh promise within each process, plus generation tracking for late 401s. At most one refresh and one product retry per expired-access request. No refresh on 403 or general provider failure.",
-    "migrations": ["lusha-mcp", "mailchimp-mcp", "gmail-mcp"],
-    "lushaTools": ["search_contacts", "get_credit_usage", "quote_contact_reveal", "reveal_contacts"],
-    "tests": {"passed": 78, "failed": 0, "session": 28, "store": 6, "apiClient": 11, "lusha": 14, "threeAdapterIntegration": 6, "mailchimp": 7, "gmail": 6},
+    "migrations": [
+      "lusha-mcp",
+      "mailchimp-mcp",
+      "gmail-mcp"
+    ],
+    "lushaTools": [
+      "search_contacts",
+      "get_credit_usage",
+      "quote_contact_reveal",
+      "reveal_contacts"
+    ],
+    "tests": {
+      "passed": 78,
+      "failed": 0,
+      "session": 28,
+      "store": 6,
+      "apiClient": 11,
+      "lusha": 14,
+      "threeAdapterIntegration": 6,
+      "mailchimp": 7,
+      "gmail": 6
+    },
     "restartProof": "Two successive real Node processes: R1 -> R2 -> process exit -> restart with original R1 -> submit cached R2 -> persist R3. HTTPS/provider responses mocked; no live API or Lusha credit spend.",
     "limitations": "Native Windows/macOS filesystem behavior unverified on Linux. Mailchimp's pre-existing missing SaaS automation/configuration routes and local-file handoff remain deferred. Loss of the entire local state directory requires fresh authentication; never recover by replaying a stored bootstrap.",
     "blockers": [],
     "commitCreated": false
   },
-  "_stage2": {"status": "COMPLETE / FROZEN", "preparationStatus": "COMPLETE", "statusNote": "CLOSED 2026-09-14: real infrastructure deployed (UPDATE_COMPLETE, 18 Lambdas/7 tables/2 secrets/1 API, unchanged resource counts across bootstrap->deploy->redeploy) and auth is functionally verified end-to-end against the live API (register/login/JWT issuance/refresh-token persistence/security checks all PASS - not just synth/unit tests). Stage 2's core technical objective (real AWS deployment + functional auth) is met.", "closedWithOpenItem": "GOOGLE_OAUTH_STATUS = PLACEHOLDER - aloapp/platform/google-oauth-client was never populated with a real Google Cloud OAuth client (out of this session's control, requires the user to provision one). This does NOT reopen or block Stage 2 - it was already decided (A3) that Gmail real credentials are a Stage 3 dependency, not a Stage 2 deployment blocker. GMAIL_REAL_E2E = BLOCKED_PENDING_GOOGLE_OAUTH_CLIENT, carried forward as an explicit Stage 3 open dependency.", "cdkCode": "READY (unchanged since F005, re-verified against disk)", "cliWiring": "READY (cdk.json + exec-maven-plugin, added 2026-09-13)", "localSynth": "VERIFIED (mvn -e -q compile exec:java, no CDK CLI, no AWS calls, matches PlatformStackTest)", "runbook": "READY (infra/platform-cdk/README.md)", "bootstrapStatus": "EXECUTED 2026-09-14 - CDKToolkit CREATE_COMPLETE", "deployStatus": "EXECUTED 2026-09-14 - AloAppPlatformStack CREATE_COMPLETE then UPDATE_COMPLETE (packaging fix redeploy)", "realAwsResourcesCreated": "YES - 18 Lambda functions, 7 DynamoDB tables, 2 Secrets Manager secrets, 1 API Gateway REST API + TOKEN authorizer, 19 IAM roles - all verified read-only against the live account", "authValidation": "REAL E2E PASS (post packaging-fix redeploy): POST /auth/register 201, POST /auth/login wrong-password 401, POST /auth/login correct 200 with valid JWT (HS256, exp/iat/sub claims) + refresh token; DynamoDB confirmed exactly 1 user (bcrypt passwordHash, not plaintext) and exactly 1 refresh-token row (tokenHash != raw token); CloudWatch confirmed clean (no ERROR/Exception) on RegisterFunction/LoginFunction post-redeploy.", "awsLambdaPackaging": "FIXED_AND_RUNTIME_VERIFIED - platform-service/mailchimp-service/lusha-service's maven-shade-plugin was merging the already Spring-Boot-repackaged jar (BOOT-INF/classes nesting, invisible to Lambda's classloader - caused ClassNotFoundException on every real invocation, found via this project's first deploy). Fixed by reordering the shade-plugin declaration before spring-boot-maven-plugin in those 3 poms (same package-phase, declaration-order semantics) - no logic/handler/route changes. gmail-service was already correct (no spring-boot-maven-plugin) and untouched. LambdaAwsArtifactPackagingIT added to all 4 services (Failsafe, mvn verify) as a permanent regression guard against BOOT-INF nesting. The real redeploy's live auth E2E success is the runtime confirmation the fix actually works, not just the IT.", "completedAt": "2026-09-14", "planReference": "infra/platform-cdk/README.md", "account": "830814652644", "profile": "aloapp-dev", "region": "us-east-1", "cdkCliNote": "CLOSED: aws-cdk-lib (Java lib) stays at 2.199.0; the separate aws-cdk CLI package does not share version numbers and 2.199.0 does not exist for it (verified against the live npm registry) - approved decision is AWS CDK CLI 2.1141.0 for all infrastructure operations (bootstrap, deploy, synth via the CLI); AWS documents newer-CLI/older-lib compatibility. Verified: npx aws-cdk@2.1141.0 synth succeeds against this repo's cdk.json. See infra/platform-cdk/README.md", "cdkCliVersion": "2.1141.0", "bootstrap": "CONFIRMED MISSING (read-only check) / NOT EXECUTED", "deploy": "NOT EXECUTED", "added": ["infra/platform-cdk/cdk.json (new)", "exec-maven-plugin wiring in infra/platform-cdk/pom.xml", "cdk.out/ added to .gitignore", "infra/platform-cdk/README.md (new deployment runbook)"], "verification": "mvn -pl infra/platform-cdk test: 9/9 passing, no regression. `mvn -e -q compile exec:java` (the exact command cdk.json declares) synthesizes AloAppPlatformStack locally with no CDK CLI installed and no AWS calls: 18 Lambdas, 7 tables, 2 secrets, 1 authorizer, matching PlatformStackTest's own assertions.", "notModified": "PlatformStack.java, PlatformCdkApp.java unchanged - confirmed against disk, not assumed from the prior commit's file list.", "outOfScope": "Mailchimp audience-defaults and the hardcoded API Gateway 'prod' stage name are pre-existing, documented-as-intentional design decisions, not gaps this stage fixed - see PlatformStack.java comments and infra/platform-cdk/README.md.", "usageLimitsClosed2026_09_14": "MAILCHIMP_MONTHLY_REQUEST_LIMIT=500, GMAIL_MONTHLY_REQUEST_LIMIT=2000, LUSHA_MONTHLY_REQUEST_LIMIT=1000 are now wired directly into PlatformStack.java as IaC (materializing the already-closed §11 business decision, not a new one). mvn test 9/9 and npx aws-cdk@2.1141.0 synth both re-verified clean after the change. No longer listed under outOfScope/manual-post-deploy-config - superseded."},
-  "_stage3": {"status": "COMPLETE / FROZEN", "completedAt": "2026-09-14", "planReference": "EPCC_PLAN.md#17-stage-3--backendauthorizationmcp-flow-verification--stage_3_status--complete--frozen", "authorizationLayer": "PASS - real curl-based verification: no JWT -> 401, invalid JWT -> 401, valid JWT no entitlement -> ENTITLEMENT_DENIED, valid JWT + entitlement -> product Lambda reached. All 3 entitlements seeded for the reusable aloapp/dev/e2e-user.", "bugsFoundAndFixed": [
-    "AWS Lambda jar packaging (BOOT-INF nesting from shade/spring-boot-maven-plugin ordering) - see _stage2.awsLambdaPackaging",
-    "Lambda file logging crash on read-only filesystem outside /tmp - fixed with a 'lambda' Spring profile routing logback to CONSOLE only; regression LambdaLoggingProfileTest (lusha-service, mailchimp-service)",
-    "Duplicate Clock bean ambiguity (NoUniqueBeanDefinitionException crash + a separate silent by-name-tiebreak wrong-bean bug in CalendarMonthUsagePeriodProvider) - fixed with explicit @Qualifier at every injection point plus a named bean(String,Class) lookup for raw getBean(Clock.class) calls in Lambda handlers, scoped to Lusha/Mailchimp only; regression LambdaClockResolutionTest (both services, asserts actual resolved bean identity via reflection)",
-    "Mailchimp CurrentMailchimpUser lost across ExportMailchimpCampaignsUseCase's worker threads (plain ThreadLocal invisible to the worker pool, surfaced as INTERNAL_ERROR instead of INTEGRATION_NOT_CONFIGURED) - fixed by switching to InheritableThreadLocal; regression ExportMailchimpCampaignsUseCaseTest#unexpectedNonDomainWorkerFailureBecomesInternalError plus 2 new MailchimpExportLambdaHandlerTest cases wiring the real SaaS credential chain"
-  ], "mcpSmokeHarness": "mcp/stage3-mcp-smoke (new) - real @modelcontextprotocol/sdk Client + StdioClientTransport spawning lusha-mcp/mailchimp-mcp/gmail-mcp as real child processes over stdio in ALOAPP_MODE=saas against the live deployed API, reusing aloapp/dev/e2e-user credentials fetched from Secrets Manager at run time only (never printed), fresh login + per-run RUN_ID session-cache suffix each run. Hardened to assert exact semantic results per adapter (not 'valid JSON'), fail-fast, and scan every response/stderr for verbatim secret/token leakage.", "finalGateRun2026_09_14": "Lusha: get_credit_usage -> LUSHA_INTEGRATION_NOT_CONFIGURED (PASS). Mailchimp: export_single_campaign -> INTEGRATION_NOT_CONFIGURED, not INTERNAL_ERROR (PASS, confirms CurrentMailchimpUser fix live in AWS). Gmail: list_connected_accounts -> {success:true,data:[]} (PASS). Zero secret/token leakage. CloudWatch confirmed all 3 product Lambdas genuinely invoked (matching executionIds), Mailchimp log shows the correct domain errorCode=SECRET_NOT_FOUND (not IllegalStateException/NoUniqueBeanDefinitionException/ClassNotFoundException), Authorizer log clean.", "transientFailureNote": "The first post-redeploy smoke attempt failed Lusha with a generic client-side ALOAPP_API_REQUEST_FAILED. CloudWatch REPORT for that exact invocation shows Init Duration 7180.11ms / Billed Duration 10431ms (cold Lambda container right after the fresh deploy) with no server-side error logged - the Lambda itself completed successfully. 5/5 immediate raw HTTP probes were stable and 2 subsequent full harness re-runs passed cleanly on a warm container. Diagnosed as deploy-adjacent cold-start latency, not a functional regression - documented rather than silently discarded.", "providerRealValidation": "DEFERRED_TO_PRODUCTION_ACCEPTANCE - MAILCHIMP_REAL_PROVIDER, LUSHA_REAL_PROVIDER, GMAIL_REAL_PROVIDER all DEFERRED, not PASS/BLOCKED. No real Mailchimp calls, no Lusha credits spent, no Gmail account connected/messages read during this stage.", "openCarriedForward": "GOOGLE_OAUTH_STATUS = PLACEHOLDER, GMAIL_REAL_E2E = BLOCKED_PENDING_GOOGLE_OAUTH_CLIENT - unchanged, not a Stage 3 gap."},
-  "_stage4": {"status": "COMPLETE / FROZEN", "deployStatus": "DEPLOYED 2026-09-14 - two real bugs found during E2E verification (BOOT-INF nesting from a stale non-clean build; PlatformDependencies unconditionally requiring JWT_SIGNING_KEY_SECRET_REF for Lambdas that never need it), both diagnosed via CloudWatch, fixed, and redeployed separately with fresh authorization each time. See epcc-progress.md for full detail.", "e2eStatus": "PASS - 20/20 assertions, real HTTPS against the live API, controlled test data only, zero real provider calls/credits. Covers: create session, setupUrl returned, raw token never stored (SHA-256 verified as the actual DynamoDB key), setup page resolves valid token, wrong/expired/wrong-provider tokens rejected (410), controlled credential captured and stored in Secrets Manager, DynamoDB stores secretRef only, credential never returned in any response, single-use enforced on both GET and POST after consumption.", "mcpSetupTools": "PASS - get_setup_link added additively to lusha-mcp and mailchimp-mcp (not gmail-mcp, B7), verified both via a real @modelcontextprotocol/sdk MCP client against the live deployed API (not just unit tests) returning a valid setupUrl with zero secret/token leakage. 4 new unit tests + 1 updated regression test (tool-count assertion), all passing (lusha-mcp 22/22, mailchimp-mcp 10/10, gmail-mcp 6/6 unaffected).", "providerRealValidation": "DEFERRED_TO_PRODUCTION_ACCEPTANCE", "completedAt": "2026-09-14", "onboarding": "API + minimal secure hosted credential handoff, no portal/dashboard. Provider credentials go directly from user's browser to aloApp, never through LLM/MCP. Random bearer setup token T (256-bit SecureRandom, base64url) bound to userId/provider, 10-minute TTL, single-use (DynamoDB deleteItem-returns-item), consumed on success or failure; DynamoDB (aloapp-setup-sessions, new table) stores SHA-256(T) only, raw T never logged/audited/persisted.", "providers": "mailchimp, lusha only - Gmail deliberately excluded (B7), keeps its own OAuth connect flow unchanged.", "api": ["POST /integrations/{provider}/setup (protected by JwtAuthorizer + EntitlementChecker, mints the link)", "GET /integrations/{provider}/setup/{token} (deliberately public - a real browser follows this link with no Bearer token, only the token itself; read-only peek, never consumes)", "POST /integrations/{provider}/setup/{token} (deliberately public, consumes the token exactly once, stores the credential via SecretStore at aloapp/users/{userId}/{provider}, saves IntegrationMetadata ACTIVE)"], "credentialValidation": "B6: deliberately NOT validated against the real provider at storage time (matches F004 CompleteGmailOAuthUseCase's existing precedent - ACTIVE means 'stored and will be used next call', not 'confirmed working'). Real provider connectivity stays PROVIDER_REAL_VALIDATION = DEFERRED_TO_PRODUCTION_ACCEPTANCE, unchanged from Stage 3.", "newCode": "common-platform: domain.setup (SetupSession, SetupSessionRepository, 2 exceptions), application.setup (CreateIntegrationSetupSessionUseCase, CompleteIntegrationSetupUseCase, SetupToken, 2 result records), infrastructure.setup (DynamoDbSetupSessionRepository, SetupSessionItem - deliberately its own package, NOT infrastructure.aws, so Lusha/Mailchimp/Gmail's explicitly-scoped Lambda @ComponentScan lists never pick it up), config.PlatformSetupAwsProperties (new, mirrors PlatformCatalogAwsProperties's own 'don't touch frozen records' precedent). platform-service: 3 new Lambda handlers (CreateIntegrationSetupSessionLambdaHandler, IntegrationSetupPageLambdaHandler, CompleteIntegrationSetupLambdaHandler), AuthorizerContext, SetupPageHtml (dependency-free inline HTML), SetupSessionResponse DTO, LambdaResponses extended (EntitlementDeniedException/UnsupportedSetupProviderException mapping + html() helper), PlatformDependencies extended (manual wiring, matching its existing no-Spring-at-cold-start pattern). infra/platform-cdk: SetupSessionsTable (TTL expiresAtEpochSecond, partition tokenHash only), 3 new Lambda functions + scoped IAM (no bare wildcards), 4 new API Gateway routes (1 protected, 3 public across GET+POST on the same {token} resource).", "tests": "12 new tests in common-platform (CreateIntegrationSetupSessionUseCaseTest, CompleteIntegrationSetupUseCaseTest covering all Stage 4 B8 scenarios: entitlement required, unsupported/wrong provider rejected at both creation and completion, single-use, expiry, raw token never persisted, credential never returned, cross-user isolation, secretRef stored) + DynamoDbSetupSessionRepositoryIT (Testcontainers, mirrors DynamoDbOAuthStateRepositoryIT's proven pattern - written and compiles, but like all 6 existing DynamoDb*IT tests in this repo, cannot execute in this sandbox because Testcontainers cannot reach the Docker daemon from the Maven JVM here even though direct `docker` shell commands work; confirmed this is a pre-existing sandbox limitation, not a regression, by reproducing the identical failure on the already-frozen DynamoDbOAuthStateRepositoryIT) + 14 new tests in platform-service (3 Lambda handler test classes covering unauthenticated/missing-entitlement/unsupported-provider/success/blank-credential/expired/wrong-provider/audit-generated/leak-free-response). Full reactor `mvn test` (JDK 21, all 13 modules): BUILD SUCCESS, zero regressions.", "cdkVerification": "`mvn test` (9/9, updated 4 stale resource-count assertions: 7->8 tables, 18->21 Lambdas, 5->7 public routes, 12->13 protected routes - each one exactly accounts for Stage 4's new resources, nothing unexplained). `cdk synth` via the real CLI: exit 0. `cdk diff` against the live deployed stack (read-only): every existing Lambda shows Code.S3Key only (rebuild artifact hash, no logic changed); every new IAM statement is scoped to a specific table/function ARN or the existing aloapp/users/* prefix pattern, zero bare wildcards; the only resource marked for replacement is the API Gateway Deployment snapshot (CDK's standard, expected behavior whenever routes/methods are added, not a data-affecting resource) - reviewed and matches expectations exactly for a stage that legitimately adds a table/Lambdas/routes/IAM.", "notDeployedYet": "cdk deploy NOT executed - awaiting the user's separate, explicit authorization per this project's standing AWS-deploy-discipline (see feedback_aws_deploy_discipline memory). STAGE_4_BACKEND cannot be marked COMPLETE / FROZEN until deployed and verified live, matching the same rigor Stage 2/3 required (real AWS evidence, not just local tests)."},
+  "_stage2": {
+    "status": "COMPLETE / FROZEN",
+    "preparationStatus": "COMPLETE",
+    "statusNote": "CLOSED 2026-09-14: real infrastructure deployed (UPDATE_COMPLETE, 18 Lambdas/7 tables/2 secrets/1 API, unchanged resource counts across bootstrap->deploy->redeploy) and auth is functionally verified end-to-end against the live API (register/login/JWT issuance/refresh-token persistence/security checks all PASS - not just synth/unit tests). Stage 2's core technical objective (real AWS deployment + functional auth) is met.",
+    "closedWithOpenItem": "GOOGLE_OAUTH_STATUS = PLACEHOLDER - aloapp/platform/google-oauth-client was never populated with a real Google Cloud OAuth client (out of this session's control, requires the user to provision one). This does NOT reopen or block Stage 2 - it was already decided (A3) that Gmail real credentials are a Stage 3 dependency, not a Stage 2 deployment blocker. GMAIL_REAL_E2E = BLOCKED_PENDING_GOOGLE_OAUTH_CLIENT, carried forward as an explicit Stage 3 open dependency.",
+    "cdkCode": "READY (unchanged since F005, re-verified against disk)",
+    "cliWiring": "READY (cdk.json + exec-maven-plugin, added 2026-09-13)",
+    "localSynth": "VERIFIED (mvn -e -q compile exec:java, no CDK CLI, no AWS calls, matches PlatformStackTest)",
+    "runbook": "READY (infra/platform-cdk/README.md)",
+    "bootstrapStatus": "EXECUTED 2026-09-14 - CDKToolkit CREATE_COMPLETE",
+    "deployStatus": "EXECUTED 2026-09-14 - AloAppPlatformStack CREATE_COMPLETE then UPDATE_COMPLETE (packaging fix redeploy)",
+    "realAwsResourcesCreated": "YES - 18 Lambda functions, 7 DynamoDB tables, 2 Secrets Manager secrets, 1 API Gateway REST API + TOKEN authorizer, 19 IAM roles - all verified read-only against the live account",
+    "authValidation": "REAL E2E PASS (post packaging-fix redeploy): POST /auth/register 201, POST /auth/login wrong-password 401, POST /auth/login correct 200 with valid JWT (HS256, exp/iat/sub claims) + refresh token; DynamoDB confirmed exactly 1 user (bcrypt passwordHash, not plaintext) and exactly 1 refresh-token row (tokenHash != raw token); CloudWatch confirmed clean (no ERROR/Exception) on RegisterFunction/LoginFunction post-redeploy.",
+    "awsLambdaPackaging": "FIXED_AND_RUNTIME_VERIFIED - platform-service/mailchimp-service/lusha-service's maven-shade-plugin was merging the already Spring-Boot-repackaged jar (BOOT-INF/classes nesting, invisible to Lambda's classloader - caused ClassNotFoundException on every real invocation, found via this project's first deploy). Fixed by reordering the shade-plugin declaration before spring-boot-maven-plugin in those 3 poms (same package-phase, declaration-order semantics) - no logic/handler/route changes. gmail-service was already correct (no spring-boot-maven-plugin) and untouched. LambdaAwsArtifactPackagingIT added to all 4 services (Failsafe, mvn verify) as a permanent regression guard against BOOT-INF nesting. The real redeploy's live auth E2E success is the runtime confirmation the fix actually works, not just the IT.",
+    "completedAt": "2026-09-14",
+    "planReference": "infra/platform-cdk/README.md",
+    "account": "830814652644",
+    "profile": "aloapp-dev",
+    "region": "us-east-1",
+    "cdkCliNote": "CLOSED: aws-cdk-lib (Java lib) stays at 2.199.0; the separate aws-cdk CLI package does not share version numbers and 2.199.0 does not exist for it (verified against the live npm registry) - approved decision is AWS CDK CLI 2.1141.0 for all infrastructure operations (bootstrap, deploy, synth via the CLI); AWS documents newer-CLI/older-lib compatibility. Verified: npx aws-cdk@2.1141.0 synth succeeds against this repo's cdk.json. See infra/platform-cdk/README.md",
+    "cdkCliVersion": "2.1141.0",
+    "bootstrap": "CONFIRMED MISSING (read-only check) / NOT EXECUTED",
+    "deploy": "NOT EXECUTED",
+    "added": [
+      "infra/platform-cdk/cdk.json (new)",
+      "exec-maven-plugin wiring in infra/platform-cdk/pom.xml",
+      "cdk.out/ added to .gitignore",
+      "infra/platform-cdk/README.md (new deployment runbook)"
+    ],
+    "verification": "mvn -pl infra/platform-cdk test: 9/9 passing, no regression. `mvn -e -q compile exec:java` (the exact command cdk.json declares) synthesizes AloAppPlatformStack locally with no CDK CLI installed and no AWS calls: 18 Lambdas, 7 tables, 2 secrets, 1 authorizer, matching PlatformStackTest's own assertions.",
+    "notModified": "PlatformStack.java, PlatformCdkApp.java unchanged - confirmed against disk, not assumed from the prior commit's file list.",
+    "outOfScope": "Mailchimp audience-defaults and the hardcoded API Gateway 'prod' stage name are pre-existing, documented-as-intentional design decisions, not gaps this stage fixed - see PlatformStack.java comments and infra/platform-cdk/README.md.",
+    "usageLimitsClosed2026_09_14": "MAILCHIMP_MONTHLY_REQUEST_LIMIT=500, GMAIL_MONTHLY_REQUEST_LIMIT=2000, LUSHA_MONTHLY_REQUEST_LIMIT=1000 are now wired directly into PlatformStack.java as IaC (materializing the already-closed §11 business decision, not a new one). mvn test 9/9 and npx aws-cdk@2.1141.0 synth both re-verified clean after the change. No longer listed under outOfScope/manual-post-deploy-config - superseded."
+  },
+  "_stage3": {
+    "status": "COMPLETE / FROZEN",
+    "completedAt": "2026-09-14",
+    "planReference": "EPCC_PLAN.md#17-stage-3--backendauthorizationmcp-flow-verification--stage_3_status--complete--frozen",
+    "authorizationLayer": "PASS - real curl-based verification: no JWT -> 401, invalid JWT -> 401, valid JWT no entitlement -> ENTITLEMENT_DENIED, valid JWT + entitlement -> product Lambda reached. All 3 entitlements seeded for the reusable aloapp/dev/e2e-user.",
+    "bugsFoundAndFixed": [
+      "AWS Lambda jar packaging (BOOT-INF nesting from shade/spring-boot-maven-plugin ordering) - see _stage2.awsLambdaPackaging",
+      "Lambda file logging crash on read-only filesystem outside /tmp - fixed with a 'lambda' Spring profile routing logback to CONSOLE only; regression LambdaLoggingProfileTest (lusha-service, mailchimp-service)",
+      "Duplicate Clock bean ambiguity (NoUniqueBeanDefinitionException crash + a separate silent by-name-tiebreak wrong-bean bug in CalendarMonthUsagePeriodProvider) - fixed with explicit @Qualifier at every injection point plus a named bean(String,Class) lookup for raw getBean(Clock.class) calls in Lambda handlers, scoped to Lusha/Mailchimp only; regression LambdaClockResolutionTest (both services, asserts actual resolved bean identity via reflection)",
+      "Mailchimp CurrentMailchimpUser lost across ExportMailchimpCampaignsUseCase's worker threads (plain ThreadLocal invisible to the worker pool, surfaced as INTERNAL_ERROR instead of INTEGRATION_NOT_CONFIGURED) - fixed by switching to InheritableThreadLocal; regression ExportMailchimpCampaignsUseCaseTest#unexpectedNonDomainWorkerFailureBecomesInternalError plus 2 new MailchimpExportLambdaHandlerTest cases wiring the real SaaS credential chain"
+    ],
+    "mcpSmokeHarness": "mcp/stage3-mcp-smoke (new) - real @modelcontextprotocol/sdk Client + StdioClientTransport spawning lusha-mcp/mailchimp-mcp/gmail-mcp as real child processes over stdio in ALOAPP_MODE=saas against the live deployed API, reusing aloapp/dev/e2e-user credentials fetched from Secrets Manager at run time only (never printed), fresh login + per-run RUN_ID session-cache suffix each run. Hardened to assert exact semantic results per adapter (not 'valid JSON'), fail-fast, and scan every response/stderr for verbatim secret/token leakage.",
+    "finalGateRun2026_09_14": "Lusha: get_credit_usage -> LUSHA_INTEGRATION_NOT_CONFIGURED (PASS). Mailchimp: export_single_campaign -> INTEGRATION_NOT_CONFIGURED, not INTERNAL_ERROR (PASS, confirms CurrentMailchimpUser fix live in AWS). Gmail: list_connected_accounts -> {success:true,data:[]} (PASS). Zero secret/token leakage. CloudWatch confirmed all 3 product Lambdas genuinely invoked (matching executionIds), Mailchimp log shows the correct domain errorCode=SECRET_NOT_FOUND (not IllegalStateException/NoUniqueBeanDefinitionException/ClassNotFoundException), Authorizer log clean.",
+    "transientFailureNote": "The first post-redeploy smoke attempt failed Lusha with a generic client-side ALOAPP_API_REQUEST_FAILED. CloudWatch REPORT for that exact invocation shows Init Duration 7180.11ms / Billed Duration 10431ms (cold Lambda container right after the fresh deploy) with no server-side error logged - the Lambda itself completed successfully. 5/5 immediate raw HTTP probes were stable and 2 subsequent full harness re-runs passed cleanly on a warm container. Diagnosed as deploy-adjacent cold-start latency, not a functional regression - documented rather than silently discarded.",
+    "providerRealValidation": "DEFERRED_TO_PRODUCTION_ACCEPTANCE - MAILCHIMP_REAL_PROVIDER, LUSHA_REAL_PROVIDER, GMAIL_REAL_PROVIDER all DEFERRED, not PASS/BLOCKED. No real Mailchimp calls, no Lusha credits spent, no Gmail account connected/messages read during this stage.",
+    "openCarriedForward": "GOOGLE_OAUTH_STATUS = PLACEHOLDER, GMAIL_REAL_E2E = BLOCKED_PENDING_GOOGLE_OAUTH_CLIENT - unchanged, not a Stage 3 gap."
+  },
+  "_stage4": {
+    "status": "COMPLETE / FROZEN",
+    "deployStatus": "DEPLOYED 2026-09-14 - two real bugs found during E2E verification (BOOT-INF nesting from a stale non-clean build; PlatformDependencies unconditionally requiring JWT_SIGNING_KEY_SECRET_REF for Lambdas that never need it), both diagnosed via CloudWatch, fixed, and redeployed separately with fresh authorization each time. See epcc-progress.md for full detail.",
+    "e2eStatus": "PASS - 20/20 assertions, real HTTPS against the live API, controlled test data only, zero real provider calls/credits. Covers: create session, setupUrl returned, raw token never stored (SHA-256 verified as the actual DynamoDB key), setup page resolves valid token, wrong/expired/wrong-provider tokens rejected (410), controlled credential captured and stored in Secrets Manager, DynamoDB stores secretRef only, credential never returned in any response, single-use enforced on both GET and POST after consumption.",
+    "mcpSetupTools": "PASS - get_setup_link added additively to lusha-mcp and mailchimp-mcp (not gmail-mcp, B7), verified both via a real @modelcontextprotocol/sdk MCP client against the live deployed API (not just unit tests) returning a valid setupUrl with zero secret/token leakage. 4 new unit tests + 1 updated regression test (tool-count assertion), all passing (lusha-mcp 22/22, mailchimp-mcp 10/10, gmail-mcp 6/6 unaffected).",
+    "providerRealValidation": "DEFERRED_TO_PRODUCTION_ACCEPTANCE",
+    "completedAt": "2026-09-14",
+    "onboarding": "API + minimal secure hosted credential handoff, no portal/dashboard. Provider credentials go directly from user's browser to aloApp, never through LLM/MCP. Random bearer setup token T (256-bit SecureRandom, base64url) bound to userId/provider, 10-minute TTL, single-use (DynamoDB deleteItem-returns-item), consumed on success or failure; DynamoDB (aloapp-setup-sessions, new table) stores SHA-256(T) only, raw T never logged/audited/persisted.",
+    "providers": "mailchimp, lusha only - Gmail deliberately excluded (B7), keeps its own OAuth connect flow unchanged.",
+    "api": [
+      "POST /integrations/{provider}/setup (protected by JwtAuthorizer + EntitlementChecker, mints the link)",
+      "GET /integrations/{provider}/setup/{token} (deliberately public - a real browser follows this link with no Bearer token, only the token itself; read-only peek, never consumes)",
+      "POST /integrations/{provider}/setup/{token} (deliberately public, consumes the token exactly once, stores the credential via SecretStore at aloapp/users/{userId}/{provider}, saves IntegrationMetadata ACTIVE)"
+    ],
+    "credentialValidation": "B6: deliberately NOT validated against the real provider at storage time (matches F004 CompleteGmailOAuthUseCase's existing precedent - ACTIVE means 'stored and will be used next call', not 'confirmed working'). Real provider connectivity stays PROVIDER_REAL_VALIDATION = DEFERRED_TO_PRODUCTION_ACCEPTANCE, unchanged from Stage 3.",
+    "newCode": "common-platform: domain.setup (SetupSession, SetupSessionRepository, 2 exceptions), application.setup (CreateIntegrationSetupSessionUseCase, CompleteIntegrationSetupUseCase, SetupToken, 2 result records), infrastructure.setup (DynamoDbSetupSessionRepository, SetupSessionItem - deliberately its own package, NOT infrastructure.aws, so Lusha/Mailchimp/Gmail's explicitly-scoped Lambda @ComponentScan lists never pick it up), config.PlatformSetupAwsProperties (new, mirrors PlatformCatalogAwsProperties's own 'don't touch frozen records' precedent). platform-service: 3 new Lambda handlers (CreateIntegrationSetupSessionLambdaHandler, IntegrationSetupPageLambdaHandler, CompleteIntegrationSetupLambdaHandler), AuthorizerContext, SetupPageHtml (dependency-free inline HTML), SetupSessionResponse DTO, LambdaResponses extended (EntitlementDeniedException/UnsupportedSetupProviderException mapping + html() helper), PlatformDependencies extended (manual wiring, matching its existing no-Spring-at-cold-start pattern). infra/platform-cdk: SetupSessionsTable (TTL expiresAtEpochSecond, partition tokenHash only), 3 new Lambda functions + scoped IAM (no bare wildcards), 4 new API Gateway routes (1 protected, 3 public across GET+POST on the same {token} resource).",
+    "tests": "12 new tests in common-platform (CreateIntegrationSetupSessionUseCaseTest, CompleteIntegrationSetupUseCaseTest covering all Stage 4 B8 scenarios: entitlement required, unsupported/wrong provider rejected at both creation and completion, single-use, expiry, raw token never persisted, credential never returned, cross-user isolation, secretRef stored) + DynamoDbSetupSessionRepositoryIT (Testcontainers, mirrors DynamoDbOAuthStateRepositoryIT's proven pattern - written and compiles, but like all 6 existing DynamoDb*IT tests in this repo, cannot execute in this sandbox because Testcontainers cannot reach the Docker daemon from the Maven JVM here even though direct `docker` shell commands work; confirmed this is a pre-existing sandbox limitation, not a regression, by reproducing the identical failure on the already-frozen DynamoDbOAuthStateRepositoryIT) + 14 new tests in platform-service (3 Lambda handler test classes covering unauthenticated/missing-entitlement/unsupported-provider/success/blank-credential/expired/wrong-provider/audit-generated/leak-free-response). Full reactor `mvn test` (JDK 21, all 13 modules): BUILD SUCCESS, zero regressions.",
+    "cdkVerification": "`mvn test` (9/9, updated 4 stale resource-count assertions: 7->8 tables, 18->21 Lambdas, 5->7 public routes, 12->13 protected routes - each one exactly accounts for Stage 4's new resources, nothing unexplained). `cdk synth` via the real CLI: exit 0. `cdk diff` against the live deployed stack (read-only): every existing Lambda shows Code.S3Key only (rebuild artifact hash, no logic changed); every new IAM statement is scoped to a specific table/function ARN or the existing aloapp/users/* prefix pattern, zero bare wildcards; the only resource marked for replacement is the API Gateway Deployment snapshot (CDK's standard, expected behavior whenever routes/methods are added, not a data-affecting resource) - reviewed and matches expectations exactly for a stage that legitimately adds a table/Lambdas/routes/IAM.",
+    "notDeployedYet": "cdk deploy NOT executed - awaiting the user's separate, explicit authorization per this project's standing AWS-deploy-discipline (see feedback_aws_deploy_discipline memory). STAGE_4_BACKEND cannot be marked COMPLETE / FROZEN until deployed and verified live, matching the same rigor Stage 2/3 required (real AWS evidence, not just local tests)."
+  },
   "_sourceDoc": "~/Downloads/aloApp_SaaS_V1_Codex_Plan.md",
   "_usagePolicyClosedAt": "2026-09-13T00:00:00Z",
   "_usagePolicy": "Final V1 usage/commercial policy - see EPCC_PLAN.md §11 for the full policy (per-product independent allowances, business-execution-not-HTTP-call counting, billing-cycle lazy-reset periods, only-successful-executions-count rule, 10% warning/zero-blocks thresholds, Lusha's separate provider-credit model). CLOSED quotas: Mailchimp MAILCHIMP_MONTHLY_REQUEST_LIMIT=500 ($9.99/mo, warn@50), Gmail GMAIL_MONTHLY_REQUEST_LIMIT=2000 ($9.99/mo, warn@200), Lusha LUSHA_MONTHLY_REQUEST_LIMIT=1000 ($9.99/mo, warn@100 aloApp executions - architecturally closed for the aloApp-execution side; Lusha's own provider-credit flow is closed in design (search/quote/reveal separation, mandatory confirmSpend+maxCredits, CREDIT_COST_CHANGED on drift) but its real API semantics are still pending discovery - see the F999-lusha-usage-policy deferred entry). Bundle ($19.99/mo) activates all products without pooling or inflating any product's quota. OPEN: Meeting Knowledge Assistant's monthly allowance; exact real Lusha provider-credit API semantics; whether future plans/tiers get different quotas. Two contradictions found against the current UsageChecker implementation (calendar-month period instead of billing-cycle; usage incremented before business-action success is known) are documented as deferred code-fix items below - not fixed in this update per explicit instruction (planning-only step).",
@@ -59,16 +144,56 @@
       "status": "complete",
       "_implementationNote": "Implemented 2026-09-12, FROZEN in Session 6: common/common-platform + services/platform-service, 24 tests passing (mvn install/test green - 18 common-platform incl. 2 multi-family-isolation tests added during freeze verification, 6 platform-service). DynamoDbUserRepository confirmed staying in F002 (user-approved); cross-module @SpringBootTest confirmed accepted as skipped. See epcc-progress.md Sessions 5-6.",
       "subtasks": [
-        {"name": "Scaffold common/common-platform module", "estimatedHours": 1, "status": "done"},
-        {"name": "User domain model + UserId + UserRepository port", "estimatedHours": 1, "status": "done"},
-        {"name": "PasswordHasher port + BCrypt implementation", "estimatedHours": 1.5, "status": "done"},
-        {"name": "AccessTokenService: 15-min JWT issue/validate, sub/iat/exp only", "estimatedHours": 2, "status": "done"},
-        {"name": "RefreshToken domain model (opaque + familyId) + RefreshTokenRepository port (hash-only storage)", "estimatedHours": 2, "status": "done"},
-        {"name": "RefreshTokenService: issue/validate/rotate, reuse-detection revokes family, 30-day expiry", "estimatedHours": 2.5, "status": "done"},
-        {"name": "InMemoryUserRepository + InMemoryRefreshTokenRepository (unit-test-only)", "estimatedHours": 1, "status": "done"},
-        {"name": "platform-service: /auth/register, /login, /refresh, /logout (all public, no Authorizer)", "estimatedHours": 2, "status": "done"},
-        {"name": "Reusable access-token validation entry point (for F002's Lambda Authorizer)", "estimatedHours": 1.5, "status": "done"},
-        {"name": "Tests: 9 required scenarios (valid/expired/malformed/bad-sig access; valid/expired/revoked/rotated/reused refresh)", "estimatedHours": 3, "status": "done"}
+        {
+          "name": "Scaffold common/common-platform module",
+          "estimatedHours": 1,
+          "status": "done"
+        },
+        {
+          "name": "User domain model + UserId + UserRepository port",
+          "estimatedHours": 1,
+          "status": "done"
+        },
+        {
+          "name": "PasswordHasher port + BCrypt implementation",
+          "estimatedHours": 1.5,
+          "status": "done"
+        },
+        {
+          "name": "AccessTokenService: 15-min JWT issue/validate, sub/iat/exp only",
+          "estimatedHours": 2,
+          "status": "done"
+        },
+        {
+          "name": "RefreshToken domain model (opaque + familyId) + RefreshTokenRepository port (hash-only storage)",
+          "estimatedHours": 2,
+          "status": "done"
+        },
+        {
+          "name": "RefreshTokenService: issue/validate/rotate, reuse-detection revokes family, 30-day expiry",
+          "estimatedHours": 2.5,
+          "status": "done"
+        },
+        {
+          "name": "InMemoryUserRepository + InMemoryRefreshTokenRepository (unit-test-only)",
+          "estimatedHours": 1,
+          "status": "done"
+        },
+        {
+          "name": "platform-service: /auth/register, /login, /refresh, /logout (all public, no Authorizer)",
+          "estimatedHours": 2,
+          "status": "done"
+        },
+        {
+          "name": "Reusable access-token validation entry point (for F002's Lambda Authorizer)",
+          "estimatedHours": 1.5,
+          "status": "done"
+        },
+        {
+          "name": "Tests: 9 required scenarios (valid/expired/malformed/bad-sig access; valid/expired/revoked/rotated/reused refresh)",
+          "estimatedHours": 3,
+          "status": "done"
+        }
       ]
     },
     {
@@ -76,8 +201,12 @@
       "name": "Minimal AWS Control Plane",
       "description": "Exactly the AWS plumbing a first production vertical slice needs: DynamoDB repository implementations, Secrets Manager foundation, KMS configuration, the API Gateway Lambda Authorizer, and a minimal integration-metadata repository. No Stripe, no web UI, no usage dashboards.",
       "implementationOrder": 2,
-      "dependencies": ["F001"],
-      "blockedBy": ["F001"],
+      "dependencies": [
+        "F001"
+      ],
+      "blockedBy": [
+        "F001"
+      ],
       "estimatedHours": 20.5,
       "planReference": "EPCC_PLAN.md#5-f002--minimal-aws-control-plane-new-exact-definition",
       "acceptanceCriteria": [
@@ -91,16 +220,58 @@
       "_phaseBoundaryNote": "Intentional phase-boundary decision, not an F002 gap: AWS CDK's TokenAuthorizer L2 construct hard-fails synthesis if attached to zero API Gateway Methods (confirmed empirically). F002 has no protected route - all 4 auth routes are deliberately public (D2). The TokenAuthorizer construct is deferred to F003, which attaches it to the first Mailchimp Method. Rejected: protecting one of the 4 public routes (breaks login/refresh), and an artificial endpoint solely to satisfy CDK (out of scope).",
       "_implementationNote": "Implemented 2026-09-12: common-platform/infrastructure/aws (3 DynamoDB repos + item POJOs + client config), common-platform/domain+infrastructure/secret (SecretStore port + SecretsManagerSecretStore - see deviation below), services/platform-service/lambda (4 thin auth handlers + JwtLambdaAuthorizerHandler + shared wiring/response helpers), infra/platform-cdk (standalone CDK app, 3 tables + secret + 5 Lambdas + 4 public routes, Authorizer deferred per _phaseBoundaryNote). 49 new tests passing (22 common-platform incl. 14 DynamoDB Local IT verified manually due to a Testcontainers/Docker-29.x incompatibility in this sandbox - see epcc-progress.md; 21 platform-service; 7 CDK via Template assertions incl. IAM no-wildcard check). Full reactor regression clean. Deviations: (1) built a new common-platform-owned SecretStore port instead of reusing common-core's read-only SecretProvider, since Secrets Manager needs write capability too; (2) InMemory and DynamoDB Local implementations are verified against the same behavioral contract via separate test classes, not one shared parameterized contract-test suite.",
       "subtasks": [
-        {"name": "DynamoDbUserRepository (common-platform/infrastructure/aws)", "estimatedHours": 2, "status": "done"},
-        {"name": "DynamoDbRefreshTokenRepository (hash + family metadata only)", "estimatedHours": 1.5, "status": "done"},
-        {"name": "SecretsManagerSecretProvider implementing common-core's SecretProvider port", "estimatedHours": 2, "status": "done", "_deviation": "Built common-platform's own SecretStore port + SecretsManagerSecretStore instead - common-core's SecretProvider is read-only (Keychain-shaped), Secrets Manager needs store() too."},
-        {"name": "KMS configuration for Secrets Manager: AWS-managed key, no CMK (final)", "estimatedHours": 2, "status": "done"},
-        {"name": "JwtLambdaAuthorizerHandler (services/platform-service)", "estimatedHours": 2.5, "status": "done"},
-        {"name": "Thin Lambda handlers for register/login/refresh/logout", "estimatedHours": 2, "status": "done"},
-        {"name": "IntegrationMetadataRepository port + DynamoDB implementation", "estimatedHours": 2, "status": "done"},
-        {"name": "CDK stack: 3 separate DynamoDB tables (Users, RefreshTokens, Integrations - final), Secrets Manager, auth Lambdas, and the Authorizer Lambda function created + IAM-permissioned but NOT attached to API Gateway (deferred to F003 - see _phaseBoundaryNote)", "estimatedHours": 2.5, "status": "done"},
-        {"name": "Contract test suite: InMemory vs DynamoDB Local", "estimatedHours": 2, "status": "done", "_deviation": "Verified via separate test classes covering the same behavioral contract, not one shared parameterized suite."},
-        {"name": "Tests: Authorizer accept/deny cases, DynamoDB round-trips", "estimatedHours": 2, "status": "done"}
+        {
+          "name": "DynamoDbUserRepository (common-platform/infrastructure/aws)",
+          "estimatedHours": 2,
+          "status": "done"
+        },
+        {
+          "name": "DynamoDbRefreshTokenRepository (hash + family metadata only)",
+          "estimatedHours": 1.5,
+          "status": "done"
+        },
+        {
+          "name": "SecretsManagerSecretProvider implementing common-core's SecretProvider port",
+          "estimatedHours": 2,
+          "status": "done",
+          "_deviation": "Built common-platform's own SecretStore port + SecretsManagerSecretStore instead - common-core's SecretProvider is read-only (Keychain-shaped), Secrets Manager needs store() too."
+        },
+        {
+          "name": "KMS configuration for Secrets Manager: AWS-managed key, no CMK (final)",
+          "estimatedHours": 2,
+          "status": "done"
+        },
+        {
+          "name": "JwtLambdaAuthorizerHandler (services/platform-service)",
+          "estimatedHours": 2.5,
+          "status": "done"
+        },
+        {
+          "name": "Thin Lambda handlers for register/login/refresh/logout",
+          "estimatedHours": 2,
+          "status": "done"
+        },
+        {
+          "name": "IntegrationMetadataRepository port + DynamoDB implementation",
+          "estimatedHours": 2,
+          "status": "done"
+        },
+        {
+          "name": "CDK stack: 3 separate DynamoDB tables (Users, RefreshTokens, Integrations - final), Secrets Manager, auth Lambdas, and the Authorizer Lambda function created + IAM-permissioned but NOT attached to API Gateway (deferred to F003 - see _phaseBoundaryNote)",
+          "estimatedHours": 2.5,
+          "status": "done"
+        },
+        {
+          "name": "Contract test suite: InMemory vs DynamoDB Local",
+          "estimatedHours": 2,
+          "status": "done",
+          "_deviation": "Verified via separate test classes covering the same behavioral contract, not one shared parameterized suite."
+        },
+        {
+          "name": "Tests: Authorizer accept/deny cases, DynamoDB round-trips",
+          "estimatedHours": 2,
+          "status": "done"
+        }
       ]
     },
     {
@@ -108,8 +279,14 @@
       "name": "Mailchimp Lambda Vertical Slice",
       "description": "The reference AWS execution pattern every later product (Lusha, Gmail) must follow: MCP -> API Gateway -> Lambda Authorizer -> userId -> Mailchimp Lambda -> entitlement check -> usage check -> integration lookup -> secret lookup -> Mailchimp API -> structured response -> audit/executionId. Renumbered from v1's F002; expanded from a bare skeleton into the full slice.",
       "implementationOrder": 3,
-      "dependencies": ["F001", "F002"],
-      "blockedBy": ["F001", "F002"],
+      "dependencies": [
+        "F001",
+        "F002"
+      ],
+      "blockedBy": [
+        "F001",
+        "F002"
+      ],
       "estimatedHours": 21.5,
       "planReference": "EPCC_PLAN.md#6-f003--mailchimp-lambda-vertical-slice-renumbered-from-v1s-f002-expanded",
       "acceptanceCriteria": [
@@ -130,21 +307,84 @@
       "_note": "Tasks 1-2 are F003's explicit first infrastructure work, completing the phase-boundary decision made in F002 (see F002._phaseBoundaryNote): the TokenAuthorizer construct did not exist before this feature.",
       "_implementationNote": "Implemented 2026-09-12: common-platform gained domain/application/infrastructure for entitlement, usage, and audit (3 new DynamoDB tables: Entitlements, Usage, Audit - partition userId, sort product/productPeriod/executionId respectively) plus a generic response/ envelope (SaasSuccessResponse/SaasErrorResponse/UsageInfo), all reusable by Lusha/Gmail unchanged. mailchimp-service gained saas/ (CurrentMailchimpUser ThreadLocal, SaasMailchimpSecretProvider @Profile(saas) @Primary, EnvUsageLimitProvider - fails fast, never invents a quota) and lambda/ (MailchimpLambdaContext bootstrapping a non-web Spring context; MailchimpExportLambdaHandler/MailchimpImportLambdaHandler wired: Authorizer-supplied userId -> entitlement check -> usage check -> unchanged use case -> audit write, both success and failure paths). infra/platform-cdk's PlatformStack now creates the TokenAuthorizer (backed by F002's authorizerFn, cache TTL=0) and attaches it to exactly /mailchimp/export and /mailchimp/import; 6 DynamoDB tables total, 7 Lambdas, IAM grants scoped (no bare wildcards, verified by CDK Template assertion). mailchimp-mcp/index.js gained the ALOAPP_MODE=local/saas split (SaaS mode: Bearer auth header, HTTPS-only routes, no ensure_api_running tool registered at all). Tests: common-platform 30 unit + 10 DynamoDB Local IT (entitlement 4, usage 4 incl. a 20-thread atomicity test, audit 2) verified manually via a Docker-workaround for this sandbox's Testcontainers/Docker-29.x incompatibility, then reverted to the portable Testcontainers-based source before committing; mailchimp-service 29 (incl. the real-bootstrap MailchimpLambdaContextTest and 2 audit-specific assertions); platform-cdk 8 (incl. the 6-table count and the 2-method Authorizer-attachment assertion). Full reactor regression clean except the pre-existing, unrelated common-knowledge JDK17-vs-21 failure. Deviations: (1) the DynamoDB audit write (subtask 11) was missed on first pass and added before reporting completion - see EPCC_PLAN.md Section 6's note; (2) 'local test harness (SAM local)' subtask 13 was satisfied via direct APIGatewayProxyRequestEvent/Context construction in JUnit tests (same approach F002 used for the Authorizer), not an actual SAM CLI harness - SAM CLI is not installed in this sandbox and was never a hard requirement; (3) subtask 14's 'infra-level Authorizer proof' is a CDK Template-assertion (structural: the Authorizer is attached to exactly the 2 Mailchimp Methods, cache TTL=0), not a live API Gateway invocation - a live call requires an actual AWS deployment, which is out of scope for 'round-trips locally without a live AWS account'; (4) mailchimp-mcp's automation-related tools and check_configuration remain LOCAL-only - no SaaS Lambda backend exists for them, documented as an honest gap rather than silently stubbed; (5) MAILCHIMP_MONTHLY_REQUEST_LIMIT is deliberately never set anywhere - the real number is an unresolved product/commercial decision, and EnvUsageLimitProvider fails fast rather than inventing one.",
       "subtasks": [
-        {"name": "CDK: create the API Gateway TokenAuthorizer backed by the existing F002 JwtLambdaAuthorizerHandler, cache TTL=0 (final)", "estimatedHours": 0.5, "status": "done"},
-        {"name": "Add AWS Lambda Java deps to mailchimp-service", "estimatedHours": 1, "status": "done"},
-        {"name": "MailchimpExportLambdaHandler / MailchimpImportLambdaHandler (Authorizer-supplied identity)", "estimatedHours": 2, "status": "done"},
-        {"name": "Minimal EntitlementRepository/EntitlementPolicy (DynamoDB)", "estimatedHours": 2, "status": "done"},
-        {"name": "Minimal UsageCounterRepository with atomic increment (DynamoDB)", "estimatedHours": 2, "status": "done"},
-        {"name": "Integration lookup via F002's IntegrationMetadataRepository", "estimatedHours": 1, "status": "done"},
-        {"name": "Secret resolution via SecretsManagerSecretProvider + new saas/lambda Spring profile", "estimatedHours": 1.5, "status": "done"},
-        {"name": "Wire existing Mailchimp use cases unchanged", "estimatedHours": 0.5, "status": "done"},
-        {"name": "CDK: attach Mailchimp Lambdas behind API Gateway, with the TokenAuthorizer from task 1 attached to those Methods (its first real attachment)", "estimatedHours": 2, "status": "done"},
-        {"name": "CDK assertions proving the protected Mailchimp Method references the TokenAuthorizer", "estimatedHours": 1, "status": "done"},
-        {"name": "Structured response envelope + DynamoDB audit write per call", "estimatedHours": 1.5, "status": "done", "_deviation": "Audit write was missed on first pass (envelope alone was built) and added before completion was reported - see EPCC_PLAN.md Section 6."},
-        {"name": "mailchimp-mcp SaaS profile (HTTPS-only, no ensure_api_running)", "estimatedHours": 1.5, "status": "done"},
-        {"name": "Local test harness (SAM local / stubbed authorizer context)", "estimatedHours": 1, "status": "done", "_deviation": "Satisfied via direct APIGatewayProxyRequestEvent/Context construction in JUnit, not an actual SAM CLI harness (not installed in this sandbox)."},
-        {"name": "Integration/proof test: invalid access token cannot reach the Mailchimp Lambda, valid token's userId propagates through - first infra-level (not just unit-level) proof of the Authorizer", "estimatedHours": 1.5, "status": "done", "_deviation": "Delivered as a CDK Template-assertion (structural synthesis check: CUSTOM auth type + real AuthorizerId on both Methods, TTL=0) - accepted as the F003 implementation-level proof. A live-AWS invocation proving an invalid token is actually rejected and a valid token's userId actually propagates through a real deployed API Gateway has NOT been performed - see the 'F003 live AWS deployment verification' entry under top-level 'deferred'. Live AWS verification status: PENDING."},
-        {"name": "Tests: full path incl. entitlement-denied, usage-exhausted, missing-secret, provider-error normalization", "estimatedHours": 2, "status": "done"}
+        {
+          "name": "CDK: create the API Gateway TokenAuthorizer backed by the existing F002 JwtLambdaAuthorizerHandler, cache TTL=0 (final)",
+          "estimatedHours": 0.5,
+          "status": "done"
+        },
+        {
+          "name": "Add AWS Lambda Java deps to mailchimp-service",
+          "estimatedHours": 1,
+          "status": "done"
+        },
+        {
+          "name": "MailchimpExportLambdaHandler / MailchimpImportLambdaHandler (Authorizer-supplied identity)",
+          "estimatedHours": 2,
+          "status": "done"
+        },
+        {
+          "name": "Minimal EntitlementRepository/EntitlementPolicy (DynamoDB)",
+          "estimatedHours": 2,
+          "status": "done"
+        },
+        {
+          "name": "Minimal UsageCounterRepository with atomic increment (DynamoDB)",
+          "estimatedHours": 2,
+          "status": "done"
+        },
+        {
+          "name": "Integration lookup via F002's IntegrationMetadataRepository",
+          "estimatedHours": 1,
+          "status": "done"
+        },
+        {
+          "name": "Secret resolution via SecretsManagerSecretProvider + new saas/lambda Spring profile",
+          "estimatedHours": 1.5,
+          "status": "done"
+        },
+        {
+          "name": "Wire existing Mailchimp use cases unchanged",
+          "estimatedHours": 0.5,
+          "status": "done"
+        },
+        {
+          "name": "CDK: attach Mailchimp Lambdas behind API Gateway, with the TokenAuthorizer from task 1 attached to those Methods (its first real attachment)",
+          "estimatedHours": 2,
+          "status": "done"
+        },
+        {
+          "name": "CDK assertions proving the protected Mailchimp Method references the TokenAuthorizer",
+          "estimatedHours": 1,
+          "status": "done"
+        },
+        {
+          "name": "Structured response envelope + DynamoDB audit write per call",
+          "estimatedHours": 1.5,
+          "status": "done",
+          "_deviation": "Audit write was missed on first pass (envelope alone was built) and added before completion was reported - see EPCC_PLAN.md Section 6."
+        },
+        {
+          "name": "mailchimp-mcp SaaS profile (HTTPS-only, no ensure_api_running)",
+          "estimatedHours": 1.5,
+          "status": "done"
+        },
+        {
+          "name": "Local test harness (SAM local / stubbed authorizer context)",
+          "estimatedHours": 1,
+          "status": "done",
+          "_deviation": "Satisfied via direct APIGatewayProxyRequestEvent/Context construction in JUnit, not an actual SAM CLI harness (not installed in this sandbox)."
+        },
+        {
+          "name": "Integration/proof test: invalid access token cannot reach the Mailchimp Lambda, valid token's userId propagates through - first infra-level (not just unit-level) proof of the Authorizer",
+          "estimatedHours": 1.5,
+          "status": "done",
+          "_deviation": "Delivered as a CDK Template-assertion (structural synthesis check: CUSTOM auth type + real AuthorizerId on both Methods, TTL=0) - accepted as the F003 implementation-level proof. A live-AWS invocation proving an invalid token is actually rejected and a valid token's userId actually propagates through a real deployed API Gateway has NOT been performed - see the 'F003 live AWS deployment verification' entry under top-level 'deferred'. Live AWS verification status: PENDING."
+        },
+        {
+          "name": "Tests: full path incl. entitlement-denied, usage-exhausted, missing-secret, provider-error normalization",
+          "estimatedHours": 2,
+          "status": "done"
+        }
       ]
     },
     {
@@ -152,8 +392,16 @@
       "name": "Gmail SaaS Rebuild",
       "description": "Replace email-mcp's hardcoded 3-account Python/GNOME-Keyring model with a real per-user, per-connected-account Gmail domain (common-gmail + gmail-service + gmail-mcp) in Java, following the F003 reference pattern exactly (Authorizer, entitlement, usage, integration lookup, secret resolution, audit).",
       "implementationOrder": 4,
-      "dependencies": ["F001", "F002", "F003"],
-      "blockedBy": ["F001", "F002", "F003"],
+      "dependencies": [
+        "F001",
+        "F002",
+        "F003"
+      ],
+      "blockedBy": [
+        "F001",
+        "F002",
+        "F003"
+      ],
       "estimatedHours": 15,
       "planReference": "EPCC_PLAN.md#7-f004--gmail-saas-rebuild-renumbered-from-v1s-f003",
       "acceptanceCriteria": [
@@ -170,13 +418,43 @@
       "_gmailCommercialQuotaStatus": "CLOSED 2026-09-13: GMAIL_MONTHLY_REQUEST_LIMIT=2000, $9.99/mo, warn@200 remaining - see EPCC_PLAN.md §11. Deployment configuration CLOSED 2026-09-14: wired directly into infra/platform-cdk PlatformStack.java as IaC, no manual post-deploy step remains for this env var. Multi-account fan-out counting rule also closed: one user action across several connected Gmail accounts is still one execution - already how this feature's usage-metering was built, no code change needed.",
       "_implementationNote": "Implemented 2026-09-13. F002 frozen-model correction (approved exception, not silent): IntegrationMetadataRepository was generalized for multi-account providers before Gmail-specific work began - see the separate refactor commit and epcc-progress.md's F004 session for the full account (partition userId/sort integrationId, provider a separate queryable field via a new provider-index GSI; Mailchimp's call site unchanged). EnvUsageLimitProvider was relocated from mailchimp-service to common-platform/infrastructure/env (it was already 100% product-agnostic - reusing it for Gmail without duplicating it required moving it out of a product-specific module, per D4/domain isolation). New common/common-gmail module: domain (ConnectedGmailAccount, EmailSummary/EmailMessage/Attachment, GoogleOAuthTokens, Gmail-specific exceptions, GmailIntegrationId normalization), application (ListConnectedAccounts/ListEmails/GetEmail/SearchEmails/ConnectGmailAccount/CompleteGmailOAuth/DisconnectGmailAccount use cases, GmailAccountResolver, GmailAccessTokenResolver - the transparent-refresh orchestrator, GmailQueryBuilder - a java.time port of the Python reference), application/port (GmailClient, GoogleOAuthConnectFlow, OAuthStateRepository), infrastructure/google (GoogleGmailClient and GoogleOAuthConnectFlowImpl using Google's official Java OAuth2/Gmail API clients, verified against the actual jars via javap before writing call sites), infrastructure/aws (DynamoDbOAuthStateRepository, a 7th DynamoDB table with native TTL). New services/gmail-service: 7 thin Lambda handlers (list/get/search emails, list/connect/disconnect accounts, oauth callback) over a GmailLambdaContext bootstrap mirroring MailchimpLambdaContext's narrow component-scan pattern; handlers are plain classes (no @Component - a real bug was hit and fixed where marking them @Component caused GmailLambdaContext.get() to recurse into itself during Spring's own bean-scanning). CDK: TokenAuthorizer attached to 6 of Gmail's 7 routes (oauth/callback deliberately public per F004 §6, relying on a single-use, short-lived state token instead); a real circular-dependency bug (Lambda env var -> API deployment/stage -> the same Lambda) was hit and fixed by building the redirect URI from restApiId + a fixed stage name instead of api.urlForPath()/api.url. New mcp/gmail-mcp: 6 tools (list/connect/disconnect accounts, list/get/search emails), SaaS-only, no local mode, no GNOME Keyring, no direct Gmail API call, no process spawn - verified via node --check and live smoke tests (fail-fast on missing env vars, clean startup/shutdown with them set). Tests: common-gmail 41 (application/domain, incl. multi-user isolation, OAuth state single-use/replay, transparent refresh, query builder fidelity) + 3 DynamoDB Local IT for the new OAuth-state table (verified manually via the same Testcontainers/Docker-29.x workaround used throughout this project); gmail-service 21 (incl. the real-bootstrap GmailLambdaContextTest and entitlement/usage/audit/privacy assertions per handler); platform-cdk 9 (incl. 7 DynamoDB tables, 14 Lambda functions, 5 public vs 8 CUSTOM-auth routes, 2 Secrets Manager secrets, TTL configuration, no bare IAM wildcard). Full reactor regression clean except the pre-existing, unrelated common-knowledge JDK17-vs-21 failure. Design decisions made and documented rather than silently assumed: entitlement gates all 6 authenticated routes but usage-metering only applies to the 3 that actually call the Gmail Data API (list/get/search) plus the accounts-list read, not connect/disconnect (account lifecycle, not product consumption); accountId in the DELETE route is the connected email address, not the internal integrationId.",
       "subtasks": [
-        {"name": "Scaffold common/common-gmail (domain model + ports)", "estimatedHours": 1.5, "status": "done"},
-        {"name": "Port gmail_client.py/gmail_query.py read logic to Java", "estimatedHours": 3, "status": "done"},
-        {"name": "GoogleOAuthConnectFlow (connect/list/disconnect) using F002's integration/secret infra", "estimatedHours": 2.5, "status": "done", "_deviation": "Required the IntegrationMetadataRepository generalization (approved exception to the F002 freeze) before it could be built - see the F004 session's dedicated refactor commit."},
-        {"name": "gmail-service controllers + Lambda handlers following F003's shape", "estimatedHours": 2.5, "status": "done"},
-        {"name": "mcp/gmail-mcp Node adapter with LOCAL/SAAS profile split from day one", "estimatedHours": 2.5, "status": "done", "_deviation": "Built SaaS-only, no LOCAL/SAAS split - see this feature's top-level _deviation note."},
-        {"name": "CDK stack additions for gmail-service", "estimatedHours": 1, "status": "done"},
-        {"name": "Tests: connect/list/disconnect, per-account scoping, revocation", "estimatedHours": 2, "status": "done"}
+        {
+          "name": "Scaffold common/common-gmail (domain model + ports)",
+          "estimatedHours": 1.5,
+          "status": "done"
+        },
+        {
+          "name": "Port gmail_client.py/gmail_query.py read logic to Java",
+          "estimatedHours": 3,
+          "status": "done"
+        },
+        {
+          "name": "GoogleOAuthConnectFlow (connect/list/disconnect) using F002's integration/secret infra",
+          "estimatedHours": 2.5,
+          "status": "done",
+          "_deviation": "Required the IntegrationMetadataRepository generalization (approved exception to the F002 freeze) before it could be built - see the F004 session's dedicated refactor commit."
+        },
+        {
+          "name": "gmail-service controllers + Lambda handlers following F003's shape",
+          "estimatedHours": 2.5,
+          "status": "done"
+        },
+        {
+          "name": "mcp/gmail-mcp Node adapter with LOCAL/SAAS profile split from day one",
+          "estimatedHours": 2.5,
+          "status": "done",
+          "_deviation": "Built SaaS-only, no LOCAL/SAAS split - see this feature's top-level _deviation note."
+        },
+        {
+          "name": "CDK stack additions for gmail-service",
+          "estimatedHours": 1,
+          "status": "done"
+        },
+        {
+          "name": "Tests: connect/list/disconnect, per-account scoping, revocation",
+          "estimatedHours": 2,
+          "status": "done"
+        }
       ]
     },
     {
@@ -184,8 +462,18 @@
       "name": "Usage Semantics Correction",
       "description": "Corrective, generic-platform-only feature: fixes the two confirmed contradictions between the shipped F003/F004 UsageChecker implementation and the closed V1 usage policy (EPCC_PLAN.md §11) - calendar-month period keying, and usage being incremented before business-action success is known - before a third product (Lusha) adopts the same pattern. F001-F004 stay functionally frozen except for the minimum changes this required. Does not start Lusha.",
       "implementationOrder": 5,
-      "dependencies": ["F001", "F002", "F003", "F004"],
-      "blockedBy": ["F001", "F002", "F003", "F004"],
+      "dependencies": [
+        "F001",
+        "F002",
+        "F003",
+        "F004"
+      ],
+      "blockedBy": [
+        "F001",
+        "F002",
+        "F003",
+        "F004"
+      ],
       "estimatedHours": 6,
       "planReference": "EPCC_PLAN.md#12-f004a--usage-semantics-correction",
       "acceptanceCriteria": [
@@ -203,14 +491,46 @@
       "_stopConditionResolution": "A concrete STOP condition (naive check-then-increment-on-success reopens a real concurrency race - see this feature's own instructions) was raised to the user before implementation, with race condition/current-behavior/option-A/option-B/recommendation/complexity-impact all reported. The user approved Option A (atomic reserve-before-execution, atomic release-on-failure) over the simpler but weaker Option B. A second, narrower STOP condition (whether safe release idempotency requires a schema change or execution-level reservation id) was analyzed and found NOT to trigger: release is naturally idempotent (a floored, conditional decrement), and no double-release risk exists within one invocation (a boolean success flag guards the single release call site) - so no further escalation was needed. The one accepted, explicitly authorized V1 limitation is a hard Lambda crash/timeout between reserve and either commit-by-success or release-on-failure, which leaks that one reserved unit for the rest of the period; no persistent reservation/lease subsystem was built to close this, per the user's own instruction not to add that complexity unless strictly necessary.",
       "_implementationNote": "Implemented 2026-09-13. common-platform: UsageCounterRepository.incrementAndGet replaced with reserve(userId, product, periodId, limit) (single conditional DynamoDB UpdateItem - SET used = if_not_exists(used,0) + :incr gated by attribute_not_exists(used) OR used < :limit, atomic and race-free by construction) and release(userId, product, periodId) (atomic, floored-at-zero decrement, never throws - a compensating action must never mask the failure that triggered it). New domain/usage/UsagePeriod + UsagePeriodProvider ports; UsageChecker.checkAndIncrement became reserve/release, with all period computation removed from UsageChecker itself. New infrastructure/usage/CalendarMonthUsagePeriodProvider - explicitly marked NON-AUTHORITATIVE in its own javadoc, a placeholder until real Stripe/subscription billing-anchor data exists; a future authoritative implementation is a drop-in Spring bean swap with zero change to UsageChecker/UsageCounterRepository/the DynamoDB schema (periodId stays an opaque string inside the existing productPeriod sort key). Every metered Mailchimp (export/import) and Gmail (list/get/search) Lambda handler now reserves immediately after its entitlement check and releases in its outer finally block only if the call did not reach success=true - both MailchimpLambdaContext and GmailLambdaContext's component scans updated to include the new infrastructure.usage package. Concurrency verified empirically: DynamoDbUsageCounterRepositoryIT.reserveNeverExceedsTheLimitUnderConcurrentContention runs 50 concurrent reservation attempts against a limit of 10 against real DynamoDB Local and confirms exactly 10 accepted/40 rejected every time (an in-memory companion test proves the same for InMemoryUsageCounterRepository's CAS-loop implementation). One pre-existing F004 Gmail design point was clarified (not changed) during this work: MultiAccountEmailSearch catches a per-account provider failure and returns it as a structured per-account error inside an otherwise-normal (non-throwing) result, by design, so a call where every selected account fails this way still returns HTTP 200 and consumes one usage unit - only a thrown failure (account not connected at all, malformed request, an unhandled provider exception) triggers release. This distinction is now explicitly tested, not just implicit. Tests: common-platform's UsageCheckerTest (9) + InMemoryUsageCounterRepositoryTest (3, new) + DynamoDbUsageCounterRepositoryIT (8, incl. the concurrency proof, verified manually via the session's established Testcontainers/Docker-29.x workaround then reverted to the portable source before committing); mailchimp-service +5 tests (successful-increments-once and downstream-failure-releases, both handlers); gmail-service +8 tests across List/Get/Search (successful-increments-once, downstream-failure-releases, the per-account-failure-still-consumes clarification, the multi-account-still-one-reservation proof). Full reactor regression clean except the pre-existing, unrelated common-knowledge JDK17-vs-21 failure. Lusha was not started.",
       "subtasks": [
-        {"name": "STOP: analyze the concurrency implications of splitting check from increment; report race condition/options/recommendation to the user", "estimatedHours": 0.5, "status": "done"},
-        {"name": "UsagePeriod + UsagePeriodProvider domain ports; CalendarMonthUsagePeriodProvider (non-authoritative) implementation", "estimatedHours": 1, "status": "done"},
-        {"name": "UsageCounterRepository.reserve/release (DynamoDB: conditional atomic UpdateItem) + InMemoryUsageCounterRepository equivalent", "estimatedHours": 1.5, "status": "done"},
-        {"name": "UsageChecker.reserve/release (replaces checkAndIncrement)", "estimatedHours": 0.5, "status": "done"},
-        {"name": "Update Mailchimp export/import handlers to reserve-then-release-on-failure", "estimatedHours": 0.5, "status": "done"},
-        {"name": "Update Gmail list/get/search handlers to reserve-then-release-on-failure", "estimatedHours": 0.5, "status": "done"},
-        {"name": "Update MailchimpLambdaContext/GmailLambdaContext component scans for the new infrastructure.usage package", "estimatedHours": 0.25, "status": "done"},
-        {"name": "Tests: general (UsageChecker/UsageCounterRepository), Mailchimp, Gmail, period-abstraction, concurrency-under-contention", "estimatedHours": 1.25, "status": "done"}
+        {
+          "name": "STOP: analyze the concurrency implications of splitting check from increment; report race condition/options/recommendation to the user",
+          "estimatedHours": 0.5,
+          "status": "done"
+        },
+        {
+          "name": "UsagePeriod + UsagePeriodProvider domain ports; CalendarMonthUsagePeriodProvider (non-authoritative) implementation",
+          "estimatedHours": 1,
+          "status": "done"
+        },
+        {
+          "name": "UsageCounterRepository.reserve/release (DynamoDB: conditional atomic UpdateItem) + InMemoryUsageCounterRepository equivalent",
+          "estimatedHours": 1.5,
+          "status": "done"
+        },
+        {
+          "name": "UsageChecker.reserve/release (replaces checkAndIncrement)",
+          "estimatedHours": 0.5,
+          "status": "done"
+        },
+        {
+          "name": "Update Mailchimp export/import handlers to reserve-then-release-on-failure",
+          "estimatedHours": 0.5,
+          "status": "done"
+        },
+        {
+          "name": "Update Gmail list/get/search handlers to reserve-then-release-on-failure",
+          "estimatedHours": 0.5,
+          "status": "done"
+        },
+        {
+          "name": "Update MailchimpLambdaContext/GmailLambdaContext component scans for the new infrastructure.usage package",
+          "estimatedHours": 0.25,
+          "status": "done"
+        },
+        {
+          "name": "Tests: general (UsageChecker/UsageCounterRepository), Mailchimp, Gmail, period-abstraction, concurrency-under-contention",
+          "estimatedHours": 1.25,
+          "status": "done"
+        }
       ]
     },
     {
@@ -218,8 +538,20 @@
       "name": "Lusha Vertical Slice",
       "description": "Lusha Lambda vertical slice following F003's reference pattern, with an independent provider-credit safety model (search/preview -> quote -> explicit-confirmation reveal/enrich) layered on top of aloApp's own per-product usage quota. Built around verified Lusha V3 API discovery (EPCC_PLAN.md §13), not invented assumptions.",
       "implementationOrder": 6,
-      "dependencies": ["F001", "F002", "F003", "F004", "F004A"],
-      "blockedBy": ["F001", "F002", "F003", "F004", "F004A"],
+      "dependencies": [
+        "F001",
+        "F002",
+        "F003",
+        "F004",
+        "F004A"
+      ],
+      "blockedBy": [
+        "F001",
+        "F002",
+        "F003",
+        "F004",
+        "F004A"
+      ],
       "estimatedHours": null,
       "planReference": "EPCC_PLAN.md#14-f005--lusha-vertical-slice--core-backend-complete-not-product-complete",
       "acceptanceCriteria": [
@@ -258,19 +590,75 @@
         "provider does not expose enough information to prevent unauthorized overspend"
       ],
       "subtasks": [
-        {"name": "Confirm exact account-usage route + response fields against real provider material/dev account", "estimatedHours": null, "status": "partial", "_note": "Response fields confirmed live 2026-09-13 (see _liveDiscovery) - exact HTTP route still unconfirmed, the MCP layer abstracts transport. LushaProperties.accountUsagePath is configurable and documented as NON-AUTHORITATIVE pending real confirmation - same pattern as F004A's CalendarMonthUsagePeriodProvider."},
-        {"name": "table_get_entities / Workspace Tables billing contradiction", "estimatedHours": null, "status": "done", "_note": "Resolved 2026-09-13 as a design decision, not a discovered fact: treat table_get_entities as credit-consuming until proven otherwise, never call it from F005, and keep Workspace Tables entirely out of F005 core scope. TABLE_READ_BILLING_SEMANTICS tracked separately as DEFERRED / REQUIRES PROVIDER CONFIRMATION - not a blocker for core search/reveal/enrich."},
-        {"name": "Product decision: Lusha-account-to-aloApp-user credit mapping", "estimatedHours": null, "status": "done", "_note": "Resolved 2026-09-13: provider credits are modeled as provider-owned state (optional creditScope: ACCOUNT_SHARED_POOL/USER_LIMIT/API_KEY_LIMIT/UNKNOWN), never a private per-aloApp-user calculated balance. No one-Lusha-account-per-tenant rule introduced. aloApp ownership of the integration stays separate from and unaffected by provider-side credit pooling."},
-        {"name": "searchContacts + preview/canReveal DTO mapping", "estimatedHours": null, "status": "done"},
-        {"name": "getCreditUsage (account usage, cached/rate-limit-aware)", "estimatedHours": null, "status": "done", "_note": "Implemented uncached by design - always a fresh provider read, never a stale-trusted value; V1 traffic patterns don't need a cache, and the live discovery's rate limits (50/min) are generous. See EPCC_PLAN.md §14 deviations."},
-        {"name": "quoteContactReveal (application-level estimate, not a provider-guaranteed reservation)", "estimatedHours": null, "status": "done"},
-        {"name": "revealContacts (confirmSpend + maxCredits enforcement, CREDIT_COST_CHANGED path)", "estimatedHours": null, "status": "done"},
-        {"name": "SaasSuccessResponse/SaasErrorResponse additive providerUsage/CREDIT_COST_CHANGED/PROVIDER_CREDITS_EXHAUSTED extension", "estimatedHours": null, "status": "done"},
-        {"name": "Lambda handlers following F003's reference pattern (entitlement -> aloApp usage reserve -> provider credit checks -> execution -> release-on-failure -> audit)", "estimatedHours": null, "status": "done"},
-        {"name": "Tests across search/quote/reveal/confirmation/maxCredits/cost-drift/independent-quota scenarios", "estimatedHours": null, "status": "done"},
-        {"name": "F005 PRODUCTION MCP: build mcp/lusha-mcp's SaaS adapter (Bearer aloApp JWT, no direct Lusha calls, no Lusha API key held, never bypasses maxCredits/confirmSpend)", "estimatedHours": null, "status": "done"},
-        {"name": "F005 INTEGRATION CREDENTIAL ONBOARDING: end-user Lusha connect/configure UX, implemented through the platform/portal integration-management flow - not inside common-lusha business logic", "estimatedHours": null, "status": "pending"},
-        {"name": "F005 LIVE PROVIDER VERIFICATION: validate account-usage route/fields, search/enrich behavior, and credit economics against the real Lusha API with real credentials (real-credit spend, requires explicit approval)", "estimatedHours": null, "status": "pending"}
+        {
+          "name": "Confirm exact account-usage route + response fields against real provider material/dev account",
+          "estimatedHours": null,
+          "status": "partial",
+          "_note": "Response fields confirmed live 2026-09-13 (see _liveDiscovery) - exact HTTP route still unconfirmed, the MCP layer abstracts transport. LushaProperties.accountUsagePath is configurable and documented as NON-AUTHORITATIVE pending real confirmation - same pattern as F004A's CalendarMonthUsagePeriodProvider."
+        },
+        {
+          "name": "table_get_entities / Workspace Tables billing contradiction",
+          "estimatedHours": null,
+          "status": "done",
+          "_note": "Resolved 2026-09-13 as a design decision, not a discovered fact: treat table_get_entities as credit-consuming until proven otherwise, never call it from F005, and keep Workspace Tables entirely out of F005 core scope. TABLE_READ_BILLING_SEMANTICS tracked separately as DEFERRED / REQUIRES PROVIDER CONFIRMATION - not a blocker for core search/reveal/enrich."
+        },
+        {
+          "name": "Product decision: Lusha-account-to-aloApp-user credit mapping",
+          "estimatedHours": null,
+          "status": "done",
+          "_note": "Resolved 2026-09-13: provider credits are modeled as provider-owned state (optional creditScope: ACCOUNT_SHARED_POOL/USER_LIMIT/API_KEY_LIMIT/UNKNOWN), never a private per-aloApp-user calculated balance. No one-Lusha-account-per-tenant rule introduced. aloApp ownership of the integration stays separate from and unaffected by provider-side credit pooling."
+        },
+        {
+          "name": "searchContacts + preview/canReveal DTO mapping",
+          "estimatedHours": null,
+          "status": "done"
+        },
+        {
+          "name": "getCreditUsage (account usage, cached/rate-limit-aware)",
+          "estimatedHours": null,
+          "status": "done",
+          "_note": "Implemented uncached by design - always a fresh provider read, never a stale-trusted value; V1 traffic patterns don't need a cache, and the live discovery's rate limits (50/min) are generous. See EPCC_PLAN.md §14 deviations."
+        },
+        {
+          "name": "quoteContactReveal (application-level estimate, not a provider-guaranteed reservation)",
+          "estimatedHours": null,
+          "status": "done"
+        },
+        {
+          "name": "revealContacts (confirmSpend + maxCredits enforcement, CREDIT_COST_CHANGED path)",
+          "estimatedHours": null,
+          "status": "done"
+        },
+        {
+          "name": "SaasSuccessResponse/SaasErrorResponse additive providerUsage/CREDIT_COST_CHANGED/PROVIDER_CREDITS_EXHAUSTED extension",
+          "estimatedHours": null,
+          "status": "done"
+        },
+        {
+          "name": "Lambda handlers following F003's reference pattern (entitlement -> aloApp usage reserve -> provider credit checks -> execution -> release-on-failure -> audit)",
+          "estimatedHours": null,
+          "status": "done"
+        },
+        {
+          "name": "Tests across search/quote/reveal/confirmation/maxCredits/cost-drift/independent-quota scenarios",
+          "estimatedHours": null,
+          "status": "done"
+        },
+        {
+          "name": "F005 PRODUCTION MCP: build mcp/lusha-mcp's SaaS adapter (Bearer aloApp JWT, no direct Lusha calls, no Lusha API key held, never bypasses maxCredits/confirmSpend)",
+          "estimatedHours": null,
+          "status": "done"
+        },
+        {
+          "name": "F005 INTEGRATION CREDENTIAL ONBOARDING: end-user Lusha connect/configure UX, implemented through the platform/portal integration-management flow - not inside common-lusha business logic",
+          "estimatedHours": null,
+          "status": "pending"
+        },
+        {
+          "name": "F005 LIVE PROVIDER VERIFICATION: validate account-usage route/fields, search/enrich behavior, and credit economics against the real Lusha API with real credentials (real-credit spend, requires explicit approval)",
+          "estimatedHours": null,
+          "status": "pending"
+        }
       ]
     }
   ],
@@ -319,5 +707,35 @@
       "note": "Authoritative Stripe/subscription billing-cycle UsagePeriodProvider: DEFERRED UNTIL BILLING PHASE (F004A, 2026-09-13). CalendarMonthUsagePeriodProvider is a non-authoritative placeholder wired today - a real implementation reading a subscription's actual billing-anchor date is a drop-in Spring bean swap once Stripe/subscription persistence exists, with zero change needed to UsageChecker, UsageCounterRepository, or the DynamoDB schema.",
       "planReference": "EPCC_PLAN.md#12-f004a--usage-semantics-correction"
     }
-  ]
+  ],
+  "_blockC": {
+    "status": "COMPLETE / FROZEN",
+    "name": "Stripe Billing/Payments (Block C)",
+    "completedAt": "2026-09-15",
+    "backendImplementation": "Multi-item Subscription model (one Stripe Customer/Subscription per user, one SubscriptionItem per product), Bundle as a mutually-exclusive alternative. 4 endpoints: POST /billing/checkout, POST /billing/products, POST /billing/portal, POST /billing/webhook (public). Fulfillment driven entirely from webhooks, never from the checkout/manage-products request/response path. Committed as 88527b0.",
+    "liveBootstrap": "5 Products/Prices created in Stripe TEST MODE via an idempotent user-run script (duplicate-checked by metadata.aloapp_product_code first) - MAILCHIMP/LUSHA/GMAIL $9.99/mo, MEETING $14.99/mo, FULL_BUNDLE $19.99/mo, all verified against the live Stripe API.",
+    "realBugsFoundAndFixed": [
+      "CreateCheckoutSessionUseCase/StripeApiGateway never set client_reference_id on the Checkout Session, even though ProcessStripeWebhookUseCase.handleCheckoutCompleted reads it - every real checkout.session.completed would have silently failed that handler's linking step (masked in practice because handleSubscriptionChanged resolves userId independently via Customer metadata). Fixed by threading userId through to the gateway call; regression test added (CreateCheckoutSessionUseCaseTest).",
+      "STRIPE_WEBHOOK_SIGNING_SECRET_REF was in the shared billingEnv map handed to all 4 billing Lambdas, but only StripeWebhookFunction's IAM role holds stripeWebhookSigningSecret.grantRead - PlatformDependencies eagerly resolves every secret ref it's given, so CreateCheckoutSessionFunction/ManageSubscriptionProductsFunction/CreatePortalSessionFunction all crashed at cold start with AccessDenied on their first real invocation. Fixed by scoping the env var to only the one function holding the matching grant (mirrors how JWT_SIGNING_KEY_SECRET_REF is already scoped); regression test added (PlatformStackTest.onlyTheWebhookFunctionGetsTheWebhookSigningSecretRefEnvVar). Both fixes deployed to DEV with fresh diff review + authorization each time."
+    ],
+    "secretStorage": "sk_test_ (bootstrap-only, temporary) loaded into aloapp/platform/stripe-api-key via put-secret-value, then replaced by a restricted key (rk_test_, permissions: Customers/Checkout Sessions/Customer Portal/Subscriptions - Write only, nothing else) created via the Stripe Dashboard (key creation/revocation isn't exposed via the API itself). Webhook signing secret (whsec_) loaded into aloapp/platform/stripe-webhook-signing-secret. Neither secret's value was ever printed, logged, committed, or stored in DynamoDB - both loaded exclusively via the user's own `!`-run scripts reading a local out-of-repo file, verified only via Secrets Manager metadata (AWSCURRENT, LastChangedDate).",
+    "bootstrapKeyRevoked": "YES - the temporary sk_test_ was rotated/expired immediately via the Stripe Dashboard after the restricted key was verified working against the live deployed backend (real checkout + portal calls).",
+    "e2eStatus": {
+      "method": "Real HTTPS against the live deployed API + real Stripe TEST MODE API calls (Customer/PaymentMethod/Subscription objects), using Stripe's official test payment-method token pm_card_visa (success case) - zero browser automation, zero real money. Checkout Session creation itself also verified as a genuine hosted Stripe session (cs_test_... id, checkout.stripe.com URL).",
+      "checkoutClientReferenceId": "PASS - verified on 3 independent live Checkout Sessions, each client_reference_id matches the real aloApp userId exactly.",
+      "singleProductCheckoutToEntitlement": "PASS - MAILCHIMP checkout -> real pm_card_visa payment -> customer.subscription.created + invoice.paid processed -> subscription ACTIVE -> MAILCHIMP entitlement ACTIVE, all confirmed directly in DynamoDB, zero manual seeding.",
+      "fullBundleEntitlements": "PASS - FULL_BUNDLE checkout -> real payment -> exactly MAILCHIMP+LUSHA+GMAIL+MEETING entitlements ACTIVE, no fifth FULL_BUNDLE pseudo-entitlement created, matching StripeProductCatalog.entitledProductsFor's design exactly.",
+      "cancellationFlow": "PASS - real Stripe subscription cancellation -> customer.subscription.deleted processed -> subscription CANCELED, all 4 entitlements immediately reverted to INACTIVE (not at period end), confirmed in DynamoDB + audit trail.",
+      "paymentFailureFlow": "PARTIAL - correct behavior verified indirectly (a subscription that never completes a successful payment lands in INACTIVE/incomplete and never grants an entitlement, confirmed in DynamoDB). The specific invoice.payment_failed webhook event could not be triggered via pure server-to-server API after 6 attempts across different officially-documented Stripe test mechanisms (pm_card_chargeDeclined variants, raw test card numbers, PaymentIntent confirm, Invoice.pay, Stripe Test Clocks with payment-method detachment) - this Stripe account has raw card data APIs disabled (a normal security default, not changed for this test), which blocks every server-only path to a guaranteed mid-lifecycle decline. Achievable with either an account-level raw-card-data exception or a real hosted-Checkout/Elements browser flow - deferred, not a backend defect.",
+      "webhookSignatureVerification": "PASS - verified live against the deployed endpoint: valid signature accepted (200), tampered/invalid signature rejected (400 INVALID_WEBHOOK_SIGNATURE), missing Stripe-Signature header rejected (400 MISSING_SIGNATURE).",
+      "webhookIdempotency": "PASS - the same real Stripe event (a live customer.subscription.created) redelivered 3 times with a freshly and correctly computed signature: all 3 deliveries returned 200, but the audit trail shows exactly 1 processing (StripeEventRepository's DynamoDB conditional-write claim), zero duplicate/corrupted subscription or entitlement state.",
+      "billingPortal": "PASS - requires auth (401 without a Bearer token), returns a real billing.stripe.com session URL, verified working with both the bootstrap key and the final restricted key.",
+      "securityProperties": "IAM inspected live (not just CDK-asserted): CreateCheckoutSessionFunction's policy is scoped to exactly the tables/secret it needs, zero bare wildcards, and critically no longer references stripe-webhook-signing-secret (confirms the IAM-scoping bug fix). Scanned 134 lines of real CloudWatch logs across all 4 billing Lambdas for sk_test_/whsec_ patterns - zero matches. Client-controlled arbitrary product rejected with 400 UNSUPPORTED_PRODUCT (the request DTO has no amount/price field at all - structurally impossible to pass one)."
+    },
+    "restrictedKeyPermissions": "Customers: Write, Checkout Sessions: Write, Customer Portal: Write, Subscriptions: Write - the exact and only Stripe resources StripeApiGateway's real API calls touch (webhook signature verification is local HMAC, needs no API permission at all).",
+    "deferred": [
+      "Stripe Tax (explicit user decision, before charging real US/EU customers)",
+      "PAYMENT_FAILURE_FLOW's exact invoice.payment_failed live trigger - needs raw-card-data API access or a real hosted-Checkout/Elements browser flow"
+    ]
+  }
 }

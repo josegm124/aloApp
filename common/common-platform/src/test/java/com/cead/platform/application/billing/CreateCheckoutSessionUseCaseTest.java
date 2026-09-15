@@ -43,6 +43,12 @@ class CreateCheckoutSessionUseCaseTest {
         assertThat(info.url()).startsWith("https://checkout.stripe.com/");
         assertThat(stripeGateway.checkoutCalls()).hasSize(1);
         assertThat(stripeGateway.checkoutCalls().get(0)).endsWith(":price_mailchimp");
+        // Real bug found during Block C live E2E bootstrap: the Checkout Session was never
+        // stamped with client_reference_id, so ProcessStripeWebhookUseCase#handleCheckoutCompleted
+        // (which reads session.getClientReferenceId()) would always treat every real
+        // checkout.session.completed event as unresolvable. Fixed by threading userId through to
+        // the gateway call - this assertion is the regression guard.
+        assertThat(stripeGateway.checkoutClientReferenceIds()).containsExactly(userId.value());
 
         Subscription saved = subscriptions.find(userId).orElseThrow();
         assertThat(saved.stripeCustomerId()).isNotBlank();

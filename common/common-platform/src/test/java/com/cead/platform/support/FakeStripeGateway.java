@@ -25,6 +25,7 @@ public class FakeStripeGateway implements StripeGateway {
     private final Map<UserId, String> customerIdByUserId = new HashMap<>();
     private final Map<String, Set<String>> priceIdsBySubscriptionId = new HashMap<>();
     private final java.util.List<String> checkoutCalls = new java.util.ArrayList<>();
+    private final java.util.List<String> checkoutClientReferenceIds = new java.util.ArrayList<>();
     private final AtomicInteger sequence = new AtomicInteger();
 
     @Override
@@ -44,8 +45,10 @@ public class FakeStripeGateway implements StripeGateway {
     }
 
     @Override
-    public CheckoutSessionInfo createCheckoutSession(String customerId, String priceId, String successUrl, String cancelUrl) {
+    public CheckoutSessionInfo createCheckoutSession(
+            String customerId, String priceId, String successUrl, String cancelUrl, String clientReferenceId) {
         checkoutCalls.add(customerId + ":" + priceId);
+        checkoutClientReferenceIds.add(clientReferenceId);
         String id = "cs_fake_" + sequence.incrementAndGet();
         return new CheckoutSessionInfo(id, "https://checkout.stripe.com/fake/" + id);
     }
@@ -69,6 +72,10 @@ public class FakeStripeGateway implements StripeGateway {
 
     public java.util.List<String> checkoutCalls() {
         return java.util.List.copyOf(checkoutCalls);
+    }
+
+    public java.util.List<String> checkoutClientReferenceIds() {
+        return java.util.List.copyOf(checkoutClientReferenceIds);
     }
 
     public Set<String> currentItemsFor(String subscriptionId) {

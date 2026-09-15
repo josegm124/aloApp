@@ -1383,3 +1383,100 @@ STAGE_4_BACKEND = COMPLETE
 STAGE_4_STATUS = COMPLETE / FROZEN
 STAGE_4_PROVIDER_REAL_VALIDATION = DEFERRED_TO_PRODUCTION_ACCEPTANCE
 ```
+
+## 19. Block C — Stripe Billing/Payments — BLOCK_C_STRIPE = COMPLETE / FROZEN (2026-09-15)
+
+Multi-item Subscription model (one Stripe Customer/Subscription per user, one `SubscriptionItem`
+per product; `FULL_BUNDLE` a mutually-exclusive alternative, never combined with individual
+products). Four endpoints: `POST /billing/checkout`, `POST /billing/products` (add/remove),
+`POST /billing/portal`, `POST /billing/webhook` (the one deliberately public billing route).
+Fulfillment is driven entirely from webhooks (`ProcessStripeWebhookUseCase`), never from the
+checkout/manage-products request/response path itself, per Stripe's own guidance. Backend
+implemented and committed as `88527b0`; this section covers the live Stripe TEST MODE bootstrap and
+E2E verification that closed it.
+
+**Live catalog bootstrap.** 5 Products/Prices created in Stripe TEST MODE via an idempotent
+user-run script (checked for pre-existing duplicates by `metadata.aloapp_product_code` first, none
+found) - `MAILCHIMP`/`LUSHA`/`GMAIL` $9.99/mo, `MEETING` $14.99/mo, `FULL_BUNDLE` $19.99/mo, all
+USD/monthly, verified against the live Stripe API (not assumed). Price ids wired into
+`infra/platform-cdk` via the already-designed `STRIPE_PRICE_*` env vars.
+
+**Two real bugs found during live E2E, both fixed and redeployed with fresh diff review +
+authorization each time:**
+1. `CreateCheckoutSessionUseCase`/`StripeApiGateway` never set `client_reference_id` on the Stripe
+   Checkout Session, even though `ProcessStripeWebhookUseCase.handleCheckoutCompleted` reads it -
+   every real `checkout.session.completed` would have silently failed that handler's linking step
+   (masked in practice since `handleSubscriptionChanged` resolves the user independently via
+   Customer metadata). Fixed by threading `userId` through to the gateway call; regression test
+   added (`CreateCheckoutSessionUseCaseTest`).
+2. `STRIPE_WEBHOOK_SIGNING_SECRET_REF` was in the shared `billingEnv` map handed to all 4 billing
+   Lambdas, but only `StripeWebhookFunction`'s IAM role holds the matching
+   `stripeWebhookSigningSecret.grantRead` - `PlatformDependencies` eagerly resolves every secret ref
+   it's given, so the other 3 Lambdas crashed at cold start with `AccessDenied` on their first real
+   invocation (`/billing/checkout` was completely broken in production until this was found and
+   fixed). Fixed by scoping the env var to only the one function holding the grant, mirroring how
+   `JWT_SIGNING_KEY_SECRET_REF` is already scoped; regression test added
+   (`PlatformStackTest.onlyTheWebhookFunctionGetsTheWebhookSigningSecretRefEnvVar`).
+
+**Secret handling.** The temporary bootstrap `sk_test_...` was used only via the user's own
+`!`-run scripts reading a local out-of-repo file - never appeared in a Claude tool call, a file in
+this repo, a log, or this report. Loaded into `aloapp/platform/stripe-api-key` and
+`aloapp/platform/stripe-webhook-signing-secret` via `put-secret-value`, verified only via Secrets
+Manager metadata (`AWSCURRENT`, `LastChangedDate`), never via `get-secret-value`. Once the E2E below
+passed, a restricted key (`rk_test_...`, permissions: **Customers, Checkout Sessions, Customer
+Portal, Subscriptions - Write only**, nothing else - the exact and only Stripe resources
+`StripeApiGateway` touches; webhook signature verification is local HMAC and needs no API
+permission at all) was created via the Stripe Dashboard (key creation/revocation isn't exposed via
+the API itself), loaded the same way, verified working against the live backend (real checkout +
+portal calls), and the temporary `sk_test_...` was then rotated/expired immediately via the
+Dashboard.
+
+**E2E verification** - real HTTPS against the live deployed API + real Stripe TEST MODE objects
+(Customer/PaymentMethod/Subscription), using Stripe's official test payment-method token
+`pm_card_visa` for the success path. Zero browser automation, zero real money.
+
+```
+STRIPE_FIX_REDEPLOY = PASS
+STRIPE_PRODUCTS = PASS
+STRIPE_PRICES = PASS
+STRIPE_SECRET_STORAGE = PASS
+CHECKOUT_CLIENT_REFERENCE_ID = PASS
+SINGLE_PRODUCT_CHECKOUT = PASS
+SINGLE_PRODUCT_SUBSCRIPTION = PASS
+SINGLE_PRODUCT_ENTITLEMENT = PASS
+FULL_BUNDLE_CHECKOUT = PASS
+FULL_BUNDLE_ENTITLEMENTS = PASS
+STRIPE_WEBHOOK = PASS
+STRIPE_WEBHOOK_SIGNATURE = PASS
+STRIPE_WEBHOOK_IDEMPOTENCY = PASS
+BILLING_PORTAL = PASS
+CANCELLATION_FLOW = PASS
+PAYMENT_FAILURE_FLOW = PARTIAL
+STRIPE_API_KEY_STORAGE = PASS
+STRIPE_RESTRICTED_KEY = PASS
+BOOTSTRAP_SK_TEST_REVOKED = YES
+REAL_MONEY_SPENT = 0
+STRIPE_MODE = TEST
+STRIPE_BACKEND_STATUS = COMPLETE / FROZEN
+```
+
+`PAYMENT_FAILURE_FLOW = PARTIAL`: the correct behavior is verified indirectly - a subscription that
+never completes a successful payment lands in `INACTIVE`/`incomplete` and never grants an
+entitlement, confirmed directly in DynamoDB. The specific `invoice.payment_failed` webhook event
+could not be triggered via pure server-to-server API after 6 attempts across different
+officially-documented Stripe test mechanisms (`pm_card_chargeDeclined` variants, a raw test card
+number, `PaymentIntent.confirm`, `Invoice.pay`, and a Stripe Test Clock with payment-method
+detachment before renewal) - this Stripe account has raw card data APIs disabled (a normal security
+default, not changed for this test), which blocks every server-only path to a guaranteed
+mid-lifecycle decline. Achievable with either an account-level raw-card-data exception or a real
+hosted-Checkout/Elements browser flow - deferred, not a backend defect. Full diagnosis and every
+attempt's evidence is in `epcc-progress.md`.
+
+```
+BLOCK_C_STRIPE = COMPLETE / FROZEN
+STAGE_1_STATUS = COMPLETE / FROZEN
+STAGE_2_STATUS = COMPLETE / FROZEN
+STAGE_3_STATUS = COMPLETE / FROZEN
+STAGE_4_STATUS = COMPLETE / FROZEN
+NEXT_STAGE = WEB_V1
+```

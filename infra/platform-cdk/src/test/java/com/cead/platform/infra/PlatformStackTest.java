@@ -115,6 +115,38 @@ class PlatformStackTest {
      * Lambdas' pattern-scoped secret ARN ({@code .../secret:aloapp/users/*}) is a real ARN prefix,
      * not the bare wildcard this check forbids.
      */
+    /**
+     * Real bug found during Block C's live E2E run: {@code STRIPE_WEBHOOK_SIGNING_SECRET_REF} was
+     * in the shared {@code billingEnv} map handed to all 4 billing Lambdas, but only
+     * {@code StripeWebhookFunction}'s role gets {@code stripeWebhookSigningSecret.grantRead} -
+     * {@link com.cead.platform.lambda.PlatformDependencies} eagerly resolves every secret ref it's
+     * given, so the other 3 crashed at cold start with an AccessDenied. Fixed by scoping the env
+     * var to only the one function that holds the matching grant, mirroring how
+     * {@code JWT_SIGNING_KEY_SECRET_REF} is already scoped to only the auth Lambdas.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void onlyTheWebhookFunctionGetsTheWebhookSigningSecretRefEnvVar() {
+        Template template = synthesize();
+        Map<String, Map<String, Object>> functions = template.findResources("AWS::Lambda::Function", Map.of());
+
+        for (Map<String, Object> function : functions.values()) {
+            var properties = (Map<String, Object>) function.get("Properties");
+            String handler = String.valueOf(properties.get("Handler"));
+            var environment = (Map<String, Object>) properties.get("Environment");
+            var variables = (Map<String, Object>) environment.get("Variables");
+            boolean hasWebhookSecretRef = variables.containsKey("STRIPE_WEBHOOK_SIGNING_SECRET_REF");
+
+            if (handler.contains("StripeWebhookLambdaHandler")) {
+                assertThat(hasWebhookSecretRef).as(handler).isTrue();
+            } else if (handler.contains("CreateCheckoutSessionLambdaHandler")
+                    || handler.contains("ManageSubscriptionProductsLambdaHandler")
+                    || handler.contains("CreatePortalSessionLambdaHandler")) {
+                assertThat(hasWebhookSecretRef).as(handler).isFalse();
+            }
+        }
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void noIamPolicyStatementUsesABareWildcardResource() {

@@ -67,11 +67,13 @@ public class StripeApiGateway implements StripeGateway {
     }
 
     @Override
-    public CheckoutSessionInfo createCheckoutSession(String customerId, String priceId, String successUrl, String cancelUrl) {
+    public CheckoutSessionInfo createCheckoutSession(
+            String customerId, String priceId, String successUrl, String cancelUrl, String clientReferenceId) {
         com.stripe.param.checkout.SessionCreateParams params =
                 com.stripe.param.checkout.SessionCreateParams.builder()
                         .setMode(Mode.SUBSCRIPTION)
                         .setCustomer(customerId)
+                        .setClientReferenceId(clientReferenceId)
                         // Deliberately no payment_method_types - dynamic payment methods
                         // (stripe-best-practices: never pass this parameter).
                         .addLineItem(LineItem.builder().setPrice(priceId).setQuantity(1L).build())

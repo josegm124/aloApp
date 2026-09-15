@@ -51,6 +51,6 @@ public class CreateCheckoutSessionUseCase {
             subscriptions.save(new Subscription(userId, customerId, null, SubscriptionStatus.INACTIVE, Set.of(), null, clock.instant()));
         }
 
-        return stripeGateway.createCheckoutSession(customerId, priceId, successUrl, cancelUrl);
+        return stripeGateway.createCheckoutSession(customerId, priceId, successUrl, cancelUrl, userId.value());
     }
 }

@@ -1,7 +1,7 @@
 # platform-cdk
 
-CDK (Java) app for F002-F005's AWS control plane: 7 DynamoDB tables, 2 Secrets Manager secrets,
-18 Lambda functions, one API Gateway REST API with a TOKEN Lambda Authorizer. See
+CDK (Java) app for F002-F005 + Block C's AWS control plane: 10 DynamoDB tables, 4 Secrets Manager
+secrets, 25 Lambda functions, one API Gateway REST API with a TOKEN Lambda Authorizer. See
 `PlatformStack`'s javadoc for what each feature added.
 
 Deliberately outside the root Maven reactor (its own `pom.xml`, own `mvn test`) - see that pom's
@@ -145,11 +145,27 @@ for these three; they deploy already set.
   ≥256-bit value via `aws secretsmanager put-secret-value`.
 - `aloapp/platform/google-oauth-client` secret: same, with the real Google Cloud OAuth client
   id/secret JSON.
+- `aloapp/platform/stripe-api-key` secret (Block C): same pattern - a Stripe restricted key
+  (`rk_test_...`/`rk_live_...`, never a full secret key - permissions: Customers, Checkout Sessions,
+  Customer Portal, Subscriptions, all Write, nothing else) via `put-secret-value`.
+- `aloapp/platform/stripe-webhook-signing-secret` secret (Block C): the `whsec_...` issued when the
+  webhook endpoint is registered in the Stripe Dashboard/API pointing at this stack's
+  `/billing/webhook` route, subscribed to exactly the event types `ProcessStripeWebhookUseCase`
+  processes (`checkout.session.completed`, `checkout.session.async_payment_succeeded`,
+  `customer.subscription.{created,updated,deleted}`, `invoice.paid`, `invoice.payment_failed`).
+- `STRIPE_PRICE_MAILCHIMP`/`STRIPE_PRICE_LUSHA`/`STRIPE_PRICE_GMAIL`/`STRIPE_PRICE_MEETING`/
+  `STRIPE_PRICE_FULL_BUNDLE` (Block C): real Stripe Price ids, not secrets - read from the
+  CDK-invoker's own environment at `cdk deploy` time (see `PlatformStack.envOrEmpty`), never
+  hardcoded. Must be exported before every `cdk synth`/`diff`/`deploy` or the billing Lambdas fall
+  back to rejecting every product as `UNSUPPORTED_PRODUCT`.
 - `app.mailchimp.audience-defaults` (postal address, campaign defaults): only needed if the
   Mailchimp import flow must be able to create a brand-new audience; importing into an existing
   audience never reads it. Still deliberately unset - `CREATE_NEW_MAILCHIMP_AUDIENCE = DEFERRED`.
-- Entitlements: `aloapp-entitlements` has no seeding path yet - grant access by writing rows
-  directly (see `EntitlementRepository`) until a real provisioning/billing flow exists.
+- Entitlements: Mailchimp/Lusha/Gmail have no seeding path yet - grant access by writing rows
+  directly (see `EntitlementRepository`) until each has its own provisioning/billing flow. Block C's
+  four billing products (`MAILCHIMP`/`LUSHA`/`GMAIL`/`MEETING`/`FULL_BUNDLE` via Stripe) are the
+  exception: `ProcessStripeWebhookUseCase` syncs entitlements automatically from subscription state,
+  no manual seeding needed once a user has a real Stripe subscription.
 
 ## Tests
 
@@ -157,6 +173,7 @@ for these three; they deploy already set.
 mvn test
 ```
 
-9 tests unit-verify the synthesized template (`Template.fromStack`, no live AWS, no CDK CLI
-needed) - table/Lambda/route counts, the authorizer, and that no IAM policy uses a bare `"*"`
-resource.
+10 tests unit-verify the synthesized template (`Template.fromStack`, no live AWS, no CDK CLI
+needed) - table/Lambda/route counts, the authorizer, that no IAM policy uses a bare `"*"`
+resource, and (Block C) that only `StripeWebhookFunction` gets the webhook signing secret's env
+var (a real bug this scoping caught - see `EPCC_PLAN.md` §19).
