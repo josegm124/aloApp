@@ -688,7 +688,7 @@
       "planReference": "EPCC_PLAN.md#11-usage--commercial-policy--closed-v1"
     },
     {
-      "note": "Meeting Knowledge Assistant monthly usage allowance: OPEN PRODUCT DECISION, not yet decided (price remains $14.99/mo, confirmed). Do not invent a value - see EPCC_PLAN.md §11.",
+      "note": "RESOLVED 2026-09-15: MEETING_MONTHLY_REQUEST_LIMIT=200, GPT-5.6 Luna baseline - see EPCC_PLAN.md §11 for the full economic model (Stripe Mexico fees, OpenSearch Serverless NextGen scale-to-zero pricing, 43% target margin analyzed at 1/10/50/200 subscribers). Decision only - not yet wired into code, since Meeting has no SaaS Lambda/entitlement/usage integration yet (tracked as the largest remaining V1-completion gap).",
       "planReference": "EPCC_PLAN.md#11-usage--commercial-policy--closed-v1"
     },
     {

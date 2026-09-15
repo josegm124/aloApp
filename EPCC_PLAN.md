@@ -482,7 +482,7 @@ language about quotas in §6/§7. Not revisited absent a real provider/API limit
 | Mailchimp | $9.99/mo | `MAILCHIMP_MONTHLY_REQUEST_LIMIT=500` | 50 remaining |
 | Gmail | $9.99/mo | `GMAIL_MONTHLY_REQUEST_LIMIT=2000` | 200 remaining |
 | Lusha | $9.99/mo | `LUSHA_MONTHLY_REQUEST_LIMIT=1000` (aloApp executions; see below) | 100 remaining |
-| Meeting Knowledge Assistant | $14.99/mo | **OPEN** — not yet decided | — |
+| Meeting Knowledge Assistant | $14.99/mo | `MEETING_MONTHLY_REQUEST_LIMIT=200` (closed 2026-09-15, see below) | 20 remaining |
 | Bundle | $19.99/mo | activates all products; does **not** pool or inflate any product's quota | — |
 
 One business operation = 1 execution regardless of internal provider-call count (Mailchimp
@@ -517,9 +517,44 @@ credit economics, billing metadata fields); exact routes/field names/rate limits
 remain implementation-time confirmations against real provider material — see §13's "verified vs.
 still to confirm" split.
 
-**Remaining open usage decisions** (do not invent values for these):
-1. Meeting Knowledge Assistant's monthly usage allowance.
-2. Exact real Lusha provider-credit API route/field details not yet confirmed against live provider
+**Meeting Knowledge Assistant quota — CLOSED 2026-09-15**, `MEETING_MONTHLY_REQUEST_LIMIT=200`,
+GPT-5.6 **Luna** as the baseline model. Unlike Mailchimp/Gmail/Lusha (where the provider account is
+the *user's own* - $0 direct provider cost to aloApp), Meeting is the one product with real aloApp
+COGS: LLM tokens + OpenSearch. Economics researched and modeled live against real, current pricing
+(not assumed) before this was closed:
+
+- **Stripe (Mexico account)**: Payments 3.6% + MXN$3.00 per domestic charge, + Billing 0.7% =
+  4.3% + MXN$3.00/successful charge ≈ $0.822/subscriber/month at the FX rate checked (~16.9 MXN/USD,
+  Sept 2026) - a fixed per-subscriber cost, not per-query.
+- **LLM**: GPT-5.6 Luna $0.20/$1.20 per 1M input/output tokens (Terra $2/$12 evaluated as a
+  higher-quality alternative, not chosen - see below); 5,000 input / 500 output tokens assumed per
+  query (typical RAG context+answer size) → **Luna ≈ $0.0016/query**, Terra ≈ $0.016/query.
+- **OpenSearch**: Amazon OpenSearch Serverless NextGen (GA May 2026) - unlike Classic (which bills a
+  minimum 2 OCU always-on), NextGen has **no OCU minimum and scales to zero after 10 minutes of
+  inactivity**, for both indexing and search independently. This makes OpenSearch mostly a
+  *variable*, not fixed, cost for V1 - estimated ~$0.004/query (search OCU, ~1 OCU-minute/query at
+  $0.24/OCU-hour), corrected down sharply from an earlier, wrong Classic-based estimate (~$81/month
+  fixed). Real architecture decision, not yet implemented: **Meeting SaaS must provision OpenSearch
+  Serverless NextGen, not Classic**, when its vertical slice is built.
+- **AWS Lambda/API Gateway/DynamoDB**: ~$0.00001/query - negligible at any realistic volume.
+- **Shared/fixed platform overhead**: ~$1.60/month total (4 Secrets Manager secrets × $0.40,
+  platform-wide, not Meeting-specific) - confirmed this drops to genuinely ~$0 at zero Meeting
+  subscribers, since NextGen's OpenSearch and every other cost here is pure pay-per-use with no
+  minimum. At 0 subscribers, Terra vs. Luna makes zero cost difference either way (no queries, no
+  LLM spend) - the only live cost is that ~$1.60/month platform-wide floor.
+- **Target: 43% gross margin** (`Margin = (Price - COGS) / Price`, i.e. total COGS ≤ 57% of price).
+  Modeled at 1/10/50/200 subscribers for 4 candidate quotas (100/200/300/500 queries/month) × 2 LLM
+  tiers. With Terra, only 100 clears 43% at the very first subscriber (47.8%); 500 is a *loss* at
+  N=1 (-5.5%). With **Luna**, all 4 candidates clear 43% even at N=1 (500's worst case: 42.5%).
+  **200/month with Luna** was chosen as the balanced point: 53.7% margin at N=1, ~87% at N=200,
+  and a quota generous enough for real daily use (~6-7 questions/day).
+- **Not yet implemented**: Meeting has no SaaS Lambda/entitlement/usage-metering integration at all
+  yet (`knowledge-backend`/`knowledge-web-app` remain a standalone app) - this quota is a closed
+  *decision*, wired into code only once that vertical slice is built (tracked as the largest
+  remaining Web V1/V1-completion gap).
+
+**Other remaining open usage decisions** (do not invent values for these):
+1. Exact real Lusha provider-credit API route/field details not yet confirmed against live provider
    material — see §13.
 3. Whether future plans/tiers get different per-product quotas.
 
