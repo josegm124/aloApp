@@ -2,15 +2,8 @@ import { useEffect, useState } from "react";
 import * as api from "../api/ApiClient";
 import { ApiError } from "../api/ApiClient";
 import type { Auth } from "../auth/useAuth";
-import {
-  BILLING_PRODUCTS,
-  FULL_BUNDLE_ICON,
-  PRODUCT_ICONS,
-  PRODUCT_LABELS,
-  PRODUCT_PRICES,
-  type BillingProduct,
-  type SubscriptionStatusResponse,
-} from "../types";
+import { BILLING_PRODUCTS, PRODUCT_LABELS, PRODUCT_PRICES, type BillingProduct, type SubscriptionStatusResponse } from "../types";
+import { ProductIcon } from "./ProductIcon";
 
 const STATUS_LABELS: Record<string, string> = {
   NONE: "Sin suscripción",
@@ -151,7 +144,7 @@ export function Dashboard({ auth }: { auth: Auth }) {
         <ul className="entitlement-list">
           {BILLING_PRODUCTS.map((product) => (
             <li key={product}>
-              <span className="product-icon">{PRODUCT_ICONS[product]}</span> {PRODUCT_LABELS[product]}:{" "}
+              <ProductIcon product={product} /> {PRODUCT_LABELS[product]}:{" "}
               <span className={status?.entitlements[product] === "ACTIVE" ? "status-active" : "status-inactive"}>
                 {status?.entitlements[product] === "ACTIVE" ? "Activo" : "Inactivo"}
               </span>
@@ -186,7 +179,7 @@ export function Dashboard({ auth }: { auth: Auth }) {
               return (
                 <li key={product}>
                   <span className="product-name">
-                    <span className="product-icon">{PRODUCT_ICONS[product]}</span> {PRODUCT_LABELS[product]}
+                    <ProductIcon product={product} /> {PRODUCT_LABELS[product]}
                     <span className="product-price">{PRODUCT_PRICES[product]}</span>
                   </span>
                   {active ? (
@@ -211,7 +204,7 @@ export function Dashboard({ auth }: { auth: Auth }) {
             })}
             <li>
               <span className="product-name">
-                <span className="product-icon">{FULL_BUNDLE_ICON}</span> Bundle completo (los 4 productos)
+                <ProductIcon product="FULL_BUNDLE" /> Bundle completo (los 4 productos)
                 <span className="product-price">{PRODUCT_PRICES.FULL_BUNDLE}</span>
               </span>
               <button

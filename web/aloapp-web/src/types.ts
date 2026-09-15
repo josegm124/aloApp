@@ -20,14 +20,6 @@ export const PRODUCT_LABELS: Record<BillingProduct, string> = {
   MEETING: "Meeting Knowledge Assistant",
 };
 
-/** Generic function icons (not brand logos) - just for quick visual scanning of the product list. */
-export const PRODUCT_ICONS: Record<BillingProduct, string> = {
-  MAILCHIMP: "📣",
-  LUSHA: "🔍",
-  GMAIL: "✉️",
-  MEETING: "💬",
-};
-
 /**
  * Display-only, mirrors the real Stripe Test Mode catalog (StripeProductCatalog is the backend's
  * sole source of truth for the actual charge - this never drives what gets sent to the API).
@@ -39,8 +31,6 @@ export const PRODUCT_PRICES: Record<BillingProduct | "FULL_BUNDLE", string> = {
   MEETING: "$14.99/mes",
   FULL_BUNDLE: "$19.99/mes",
 };
-
-export const FULL_BUNDLE_ICON = "📦";
 
 export interface SubscriptionStatusResponse {
   status: SubscriptionStatusCode;
