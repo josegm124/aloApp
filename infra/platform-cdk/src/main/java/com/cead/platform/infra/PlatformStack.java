@@ -24,14 +24,27 @@ import software.amazon.awscdk.services.dynamodb.Table;
 import software.amazon.awscdk.services.iam.Effect;
 import software.amazon.awscdk.services.iam.PolicyStatement;
 import software.amazon.awscdk.services.lambda.Alias;
+import software.amazon.awscdk.services.lambda.Architecture;
+import software.amazon.awscdk.services.lambda.AssetImageCodeProps;
 import software.amazon.awscdk.services.lambda.Code;
+import software.amazon.awscdk.services.lambda.DockerImageCode;
+import software.amazon.awscdk.services.lambda.DockerImageFunction;
 import software.amazon.awscdk.services.lambda.Function;
+import software.amazon.awscdk.services.lambda.FunctionUrl;
+import software.amazon.awscdk.services.lambda.FunctionUrlAuthType;
+import software.amazon.awscdk.services.lambda.FunctionUrlOptions;
 import software.amazon.awscdk.services.lambda.Runtime;
 import software.amazon.awscdk.services.lambda.SnapStartConf;
+import software.amazon.awscdk.services.opensearchserverless.CfnAccessPolicy;
+import software.amazon.awscdk.services.opensearchserverless.CfnCollection;
+import software.amazon.awscdk.services.opensearchserverless.CfnSecurityPolicy;
 import software.amazon.awscdk.services.s3.BlockPublicAccess;
 import software.amazon.awscdk.services.s3.Bucket;
 import software.amazon.awscdk.services.s3.BucketEncryption;
+import software.amazon.awscdk.services.s3.EventType;
 import software.amazon.awscdk.services.s3.LifecycleRule;
+import software.amazon.awscdk.services.s3.NotificationKeyFilter;
+import software.amazon.awscdk.services.s3.notifications.LambdaDestination;
 import software.amazon.awscdk.services.secretsmanager.Secret;
 import software.constructs.Construct;
 
@@ -62,6 +75,8 @@ public class PlatformStack extends Stack {
             System.getProperty("gmail.lambda.jar", "../../services/gmail-service/target/gmail-service-1.0.0-aws.jar");
     private static final String LUSHA_LAMBDA_JAR_PATH =
             System.getProperty("lusha.lambda.jar", "../../services/lusha-service/target/lusha-service-1.0.0-aws.jar");
+    private static final String MEETING_LAMBDA_JAR_PATH =
+            System.getProperty("meeting.lambda.jar", "../../services/meeting-service/target/meeting-service-1.0.0-aws.jar");
 
     public PlatformStack(final Construct scope, final String id) {
         this(scope, id, null);
@@ -81,6 +96,8 @@ public class PlatformStack extends Stack {
         Table subscriptionsTable = subscriptionsTable();
         Table stripeEventsTable = stripeEventsTable();
         Bucket lushaMailchimpHandoffBucket = lushaMailchimpHandoffBucket();
+        Table meetingDocumentsTable = meetingDocumentsTable();
+        Bucket meetingDocumentsBucket = meetingDocumentsBucket();
 
         // Placeholder value only - the real 256-bit base64 key must be set post-deploy via
         // `aws secretsmanager put-secret-value` (D confirmed: AWS-managed KMS key, no CMK; this
@@ -129,6 +146,17 @@ public class PlatformStack extends Stack {
                                         + " endpoint is registered in the Stripe Dashboard/API pointing at this stack's"
                                         + " /billing/webhook route. Placeholder value at creation - set the real value"
                                         + " with `aws secretsmanager put-secret-value` before relying on this stack.")
+                        .build();
+
+        // Meeting Knowledge Assistant V1: Anthropic API key for AnthropicMeetingLlmClient. Same
+        // CDK-provisioned-placeholder pattern as every other secret above.
+        Secret llmApiKeySecret =
+                Secret.Builder.create(this, "MeetingLlmApiKeySecret")
+                        .secretName("aloapp/platform/meeting-llm-api-key")
+                        .description(
+                                "Anthropic API key for the Meeting Knowledge Assistant (Claude Haiku 4.5)."
+                                        + " Placeholder value at creation - set the real value with `aws secretsmanager"
+                                        + " put-secret-value` before relying on this stack.")
                         .build();
 
         Map<String, String> commonEnv = new HashMap<>();
@@ -567,6 +595,174 @@ public class PlatformStack extends Stack {
         Resource lushaReveal = lusha.addResource("reveal");
         lushaReveal.addResource("quote").addMethod("POST", new LambdaIntegration(lushaRevealQuoteFn), protectedRoute);
         lushaReveal.addMethod("POST", new LambdaIntegration(lushaRevealFn), protectedRoute);
+
+        // ==================================================================================
+        // Meeting Knowledge Assistant V1 (§7's target architecture): Web/MCP -> API Gateway ->
+        // JWT Authorizer -> Meeting entitlement -> Meeting Lambda -> ingestion/retrieval/LLM/
+        // usage/audit -> OpenSearch Serverless NextGen. Control plane stays DynamoDB
+        // (meetingDocumentsTable), knowledge/RAG stays OpenSearch - never mixed (§7).
+        // ==================================================================================
+        Map<String, String> meetingEnv = new HashMap<>();
+        meetingEnv.put("ENTITLEMENTS_TABLE_NAME", entitlementsTable.getTableName());
+        meetingEnv.put("AUDIT_TABLE_NAME", auditTable.getTableName());
+        meetingEnv.put("SUBSCRIPTIONS_TABLE_NAME", subscriptionsTable.getTableName());
+        meetingEnv.put("MEETING_DOCUMENTS_TABLE_NAME", meetingDocumentsTable.getTableName());
+        meetingEnv.put("MEETING_DOCUMENTS_BUCKET_NAME", meetingDocumentsBucket.getBucketName());
+        // §4 closed decision: MEETING_MONTHLY_QUERY_LIMIT = 200, $14.99/mo - materialized as IaC,
+        // same convention as Mailchimp/Gmail/Lusha's own *_MONTHLY_REQUEST_LIMIT env vars, never
+        // hardcoded into business logic (EnvUsageLimitProvider fails fast if this were unset).
+        meetingEnv.put("MEETING_MONTHLY_REQUEST_LIMIT", "200");
+
+        Function meetingAskFn = meetingLambda("MeetingAskFunction", "MeetingAskLambdaHandler", meetingEnv, 30, 512);
+        Function meetingIngestFn = meetingLambda("MeetingIngestFunction", "MeetingIngestS3EventLambdaHandler", meetingEnv, 60, 1024);
+        Function meetingRequestUploadFn = meetingLambda("MeetingRequestUploadFunction", "MeetingRequestUploadLambdaHandler", meetingEnv, 15, 512);
+        Function meetingListDocumentsFn = meetingLambda("MeetingListDocumentsFunction", "MeetingListDocumentsLambdaHandler", meetingEnv, 15, 512);
+        Function meetingDocumentStatusFn = meetingLambda("MeetingDocumentStatusFunction", "MeetingDocumentStatusLambdaHandler", meetingEnv, 15, 512);
+        Function meetingDeleteDocumentFn = meetingLambda("MeetingDeleteDocumentFunction", "MeetingDeleteDocumentLambdaHandler", meetingEnv, 15, 512);
+
+        for (Function fn :
+                new Function[] {
+                    meetingAskFn, meetingIngestFn, meetingRequestUploadFn, meetingListDocumentsFn, meetingDocumentStatusFn, meetingDeleteDocumentFn
+                }) {
+            entitlementsTable.grantReadData(fn);
+            auditTable.grantWriteData(fn);
+        }
+        // Only /meeting/ask is a billable execution (§4) - the only Lambda that touches the usage
+        // counter/billing-cycle period, same "usage/quote non-metered, business routes metered"
+        // rule Lusha's own routes already established.
+        usageTable.grantReadWriteData(meetingAskFn);
+        subscriptionsTable.grantReadData(meetingAskFn);
+
+        meetingDocumentsTable.grantReadWriteData(meetingRequestUploadFn);
+        meetingDocumentsTable.grantReadData(meetingListDocumentsFn);
+        meetingDocumentsTable.grantReadData(meetingDocumentStatusFn);
+        meetingDocumentsTable.grantReadWriteData(meetingDeleteDocumentFn);
+        meetingDocumentsTable.grantReadWriteData(meetingIngestFn);
+
+        // Presigning a PUT URL requires the signer's OWN role to hold s3:PutObject - the
+        // signature is only valid for an action the signing principal is itself allowed to take.
+        meetingDocumentsBucket.grantPut(meetingRequestUploadFn, "meeting-documents/*");
+        meetingDocumentsBucket.grantRead(meetingIngestFn, "meeting-documents/*");
+        meetingDocumentsBucket.grantDelete(meetingDeleteDocumentFn, "meeting-documents/*");
+
+        llmApiKeySecret.grantRead(meetingAskFn);
+        meetingAskFn.addEnvironment("LLM_API_KEY_SECRET_REF", llmApiKeySecret.getSecretName());
+
+        // Embedding Lambda: the existing embedding-service (docs/knowledge/current-rag-discovery.md's
+        // verified intfloat/multilingual-e5-base mechanism) packaged as a container image
+        // (services/embedding-service/Dockerfile.lambda, already built for exactly this - see that
+        // file's own comments), reached only via a SigV4-signed (AuthType=AWS_IAM, never public)
+        // Function URL - no API Gateway route, this is purely internal Lambda-to-Lambda traffic.
+        DockerImageFunction meetingEmbeddingFn =
+                DockerImageFunction.Builder.create(this, "MeetingEmbeddingFunction")
+                        .code(
+                                DockerImageCode.fromImageAsset(
+                                        "../../services/embedding-service", AssetImageCodeProps.builder().file("Dockerfile.lambda").build()))
+                        .architecture(Architecture.X86_64)
+                        .memorySize(3008)
+                        .timeout(Duration.seconds(30))
+                        .build();
+        FunctionUrl meetingEmbeddingFunctionUrl =
+                meetingEmbeddingFn.addFunctionUrl(FunctionUrlOptions.builder().authType(FunctionUrlAuthType.AWS_IAM).build());
+        meetingEmbeddingFn.grantInvokeUrl(meetingAskFn);
+        meetingEmbeddingFn.grantInvokeUrl(meetingIngestFn);
+        meetingAskFn.addEnvironment("EMBEDDING_FUNCTION_URL", meetingEmbeddingFunctionUrl.getUrl());
+        meetingIngestFn.addEnvironment("EMBEDDING_FUNCTION_URL", meetingEmbeddingFunctionUrl.getUrl());
+
+        // OpenSearch Serverless NextGen (§5, confirmed): shared collection + tenant-filtered
+        // documents, standbyReplicas DISABLED for scale-to-zero-capable single-AZ V1 cost.
+        String meetingCollectionName = "aloapp-meeting";
+        String meetingIndexName = "meeting-chunks";
+
+        CfnSecurityPolicy meetingEncryptionPolicy =
+                CfnSecurityPolicy.Builder.create(this, "MeetingOpenSearchEncryptionPolicy")
+                        .name("aloapp-meeting-encryption")
+                        .type("encryption")
+                        .policy(
+                                "{\"Rules\":[{\"ResourceType\":\"collection\",\"Resource\":[\"collection/"
+                                        + meetingCollectionName
+                                        + "\"]}],\"AWSOwnedKey\":true}")
+                        .build();
+        // AllowFromPublic network access is standard for a non-VPC serverless collection reached
+        // only by Lambda - data-plane requests still require a valid SigV4 signature from a
+        // principal named in the data access policy below, so this does not by itself grant
+        // access to anything (§17: avoids a VPC + NAT gateway, always-on infrastructure V1 does
+        // not need).
+        CfnSecurityPolicy meetingNetworkPolicy =
+                CfnSecurityPolicy.Builder.create(this, "MeetingOpenSearchNetworkPolicy")
+                        .name("aloapp-meeting-network")
+                        .type("network")
+                        .policy(
+                                "[{\"Rules\":[{\"ResourceType\":\"collection\",\"Resource\":[\"collection/"
+                                        + meetingCollectionName
+                                        + "\"]},{\"ResourceType\":\"dashboard\",\"Resource\":[\"collection/"
+                                        + meetingCollectionName
+                                        + "\"]}],\"AllowFromPublic\":true}]")
+                        .build();
+        CfnCollection meetingCollection =
+                CfnCollection.Builder.create(this, "MeetingOpenSearchCollection")
+                        .name(meetingCollectionName)
+                        .type("VECTORSEARCH")
+                        .standbyReplicas("DISABLED")
+                        .build();
+        meetingCollection.addDependency(meetingEncryptionPolicy);
+        meetingCollection.addDependency(meetingNetworkPolicy);
+
+        // Data access policy: only the two Lambdas that actually touch OpenSearch
+        // (OpenSearchServerlessVectorIndexRepository) are named as principals - same
+        // least-privilege discipline as every DynamoDB/S3 grant above.
+        CfnAccessPolicy meetingDataAccessPolicy =
+                CfnAccessPolicy.Builder.create(this, "MeetingOpenSearchDataAccessPolicy")
+                        .name("aloapp-meeting-data-access")
+                        .type("data")
+                        .policy(
+                                "[{\"Rules\":[{\"ResourceType\":\"collection\",\"Resource\":[\"collection/"
+                                        + meetingCollectionName
+                                        + "\"],\"Permission\":[\"aoss:CreateCollectionItems\",\"aoss:DeleteCollectionItems\","
+                                        + "\"aoss:UpdateCollectionItems\",\"aoss:DescribeCollectionItems\"]},"
+                                        + "{\"ResourceType\":\"index\",\"Resource\":[\"index/"
+                                        + meetingCollectionName
+                                        + "/*\"],\"Permission\":[\"aoss:CreateIndex\",\"aoss:DeleteIndex\",\"aoss:UpdateIndex\","
+                                        + "\"aoss:DescribeIndex\",\"aoss:ReadDocument\",\"aoss:WriteDocument\"]}],"
+                                        + "\"Principal\":[\""
+                                        + meetingAskFn.getRole().getRoleArn()
+                                        + "\",\""
+                                        + meetingIngestFn.getRole().getRoleArn()
+                                        + "\"]}]")
+                        .build();
+        meetingDataAccessPolicy.addDependency(meetingCollection);
+
+        // Data access policy grants the OpenSearch-side permission; the calling Lambda's own IAM
+        // role separately needs the standard aoss:APIAccessAll action on the collection - both
+        // are required (OpenSearch Serverless checks them independently).
+        PolicyStatement meetingOpenSearchApiAccess =
+                PolicyStatement.Builder.create()
+                        .effect(Effect.ALLOW)
+                        .actions(List.of("aoss:APIAccessAll"))
+                        .resources(List.of(meetingCollection.getAttrArn()))
+                        .build();
+        meetingAskFn.addToRolePolicy(meetingOpenSearchApiAccess);
+        meetingIngestFn.addToRolePolicy(meetingOpenSearchApiAccess);
+
+        for (Function fn : new Function[] {meetingAskFn, meetingIngestFn}) {
+            fn.addEnvironment("OPENSEARCH_COLLECTION_ENDPOINT", meetingCollection.getAttrCollectionEndpoint());
+            fn.addEnvironment("OPENSEARCH_INDEX_NAME", meetingIndexName);
+        }
+
+        // §9: async ingestion, triggered by the upload itself landing in S3 - never synchronous
+        // inside the upload request, so a large document can never risk the API Gateway/Lambda
+        // timeout.
+        meetingDocumentsBucket.addEventNotification(
+                EventType.OBJECT_CREATED, new LambdaDestination(meetingIngestFn), NotificationKeyFilter.builder().prefix("meeting-documents/").build());
+
+        Resource meeting = api.getRoot().addResource("meeting");
+        Resource meetingDocuments = meeting.addResource("documents");
+        meetingDocuments.addMethod("POST", new LambdaIntegration(meetingRequestUploadFn), protectedRoute);
+        meetingDocuments.addMethod("GET", new LambdaIntegration(meetingListDocumentsFn), protectedRoute);
+        Resource meetingDocumentById = meetingDocuments.addResource("{documentId}");
+        meetingDocumentById.addMethod("GET", new LambdaIntegration(meetingDocumentStatusFn), protectedRoute);
+        meetingDocumentById.addMethod("DELETE", new LambdaIntegration(meetingDeleteDocumentFn), protectedRoute);
+        meeting.addResource("ask").addMethod("POST", new LambdaIntegration(meetingAskFn), protectedRoute);
     }
 
     private Table usersTable() {
@@ -740,6 +936,37 @@ public class PlatformStack extends Stack {
                 .build();
     }
 
+    /**
+     * Meeting V1's control-plane table for document metadata (§7/§9) - partition {@code userId},
+     * sort {@code documentId}, same per-tenant-isolation-by-partition-key design as every other
+     * user-scoped table in this stack. {@code RETAIN}, unlike D5's ephemeral bucket: this table's
+     * rows are meant to persist for the lifetime of a user's documents.
+     */
+    private Table meetingDocumentsTable() {
+        return Table.Builder.create(this, "MeetingDocumentsTable")
+                .tableName("aloapp-meeting-documents")
+                .partitionKey(Attribute.builder().name("userId").type(AttributeType.STRING).build())
+                .sortKey(Attribute.builder().name("documentId").type(AttributeType.STRING).build())
+                .billingMode(BillingMode.PAY_PER_REQUEST)
+                .removalPolicy(RemovalPolicy.RETAIN)
+                .build();
+    }
+
+    /**
+     * Meeting V1's original-document store (§10: retained for V1, to allow reindex/recovery -
+     * unlike D5's deliberately ephemeral handoff bucket, this one is meant to persist). Private,
+     * encrypted, no public access, no presigned-GET/permanent-public-URL path exists anywhere in
+     * this codebase for it. {@code RETAIN} - never silently destroy real user documents via
+     * {@code cdk destroy}.
+     */
+    private Bucket meetingDocumentsBucket() {
+        return Bucket.Builder.create(this, "MeetingDocumentsBucket")
+                .blockPublicAccess(BlockPublicAccess.BLOCK_ALL)
+                .encryption(BucketEncryption.S3_MANAGED)
+                .removalPolicy(RemovalPolicy.RETAIN)
+                .build();
+    }
+
     /** Real Stripe Price ids come from the `cdk deploy` invoker's own environment - never hardcoded (see the billingEnv comment above). */
     private String envOrEmpty(String name) {
         String value = System.getenv(name);
@@ -839,6 +1066,17 @@ public class PlatformStack extends Stack {
                 .handler("com.cead.prospect.lambda." + handlerSimpleClassName + "::handleRequest")
                 .code(Code.fromAsset(LUSHA_LAMBDA_JAR_PATH))
                 .memorySize(512)
+                .timeout(Duration.seconds(timeoutSeconds))
+                .environment(env)
+                .build();
+    }
+
+    private Function meetingLambda(String id, String handlerSimpleClassName, Map<String, String> env, int timeoutSeconds, int memoryMb) {
+        return Function.Builder.create(this, id)
+                .runtime(Runtime.JAVA_17)
+                .handler("com.cead.meeting.lambda." + handlerSimpleClassName + "::handleRequest")
+                .code(Code.fromAsset(MEETING_LAMBDA_JAR_PATH))
+                .memorySize(memoryMb)
                 .timeout(Duration.seconds(timeoutSeconds))
                 .environment(env)
                 .build();

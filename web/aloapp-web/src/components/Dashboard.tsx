@@ -3,6 +3,7 @@ import * as api from "../api/ApiClient";
 import { ApiError } from "../api/ApiClient";
 import type { Auth } from "../auth/useAuth";
 import { BILLING_PRODUCTS, PRODUCT_LABELS, PRODUCT_PRICES, type BillingProduct, type SubscriptionStatusResponse } from "../types";
+import { MeetingDocuments } from "./MeetingDocuments";
 import { ProductIcon } from "./ProductIcon";
 
 const STATUS_LABELS: Record<string, string> = {
@@ -218,6 +219,8 @@ export function Dashboard({ auth }: { auth: Auth }) {
           </ul>
         </section>
       )}
+
+      {status?.entitlements["MEETING"] === "ACTIVE" && <MeetingDocuments auth={auth} />}
     </div>
   );
 }

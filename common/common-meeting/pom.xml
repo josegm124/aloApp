@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.cead</groupId>
+        <artifactId>alo-app</artifactId>
+        <version>1.0.0</version>
+        <relativePath>../../pom.xml</relativePath>
+    </parent>
+
+    <artifactId>common-meeting</artifactId>
+    <packaging>jar</packaging>
+    <name>common-meeting</name>
+    <description>
+        Everything Meeting-Knowledge-Assistant-specific: document ingestion (extract/chunk/embed/
+        index), tenant-isolated OpenSearch retrieval, and the RAG question-answering flow. Never
+        touches DynamoDB/entitlement/usage/audit directly - that SaaS control-plane wiring lives in
+        services/meeting-service's Lambda handlers, mirroring how common-lusha/common-mailchimp stay
+        usable in both local and SaaS mode.
+    </description>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>software.amazon.awssdk</groupId>
+                <artifactId>bom</artifactId>
+                <version>${awssdk.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.cead</groupId>
+            <artifactId>common-core</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <!-- .docx extraction reuses poi-ooxml, already a common-core dependency (Excel export
+             uses the same library family). -->
+
+        <!-- .pdf extraction. -->
+        <dependency>
+            <groupId>org.apache.pdfbox</groupId>
+            <artifactId>pdfbox</artifactId>
+            <version>${pdfbox.version}</version>
+        </dependency>
+
+        <!-- SigV4 request signing for both the OpenSearch Serverless data plane (signing name
+             "aoss") and the embedding-service Function URL (signing name "lambda") - same raw
+             HTTP + hand-built JSON query shape knowledge-retrieval-service's local-dev-only
+             OpenSearchKnnRepository already uses (self-signed trust-all SSL there, explicitly
+             "not for production use as-is" per its own javadoc), just signed instead of
+             basic-auth'd, since both now cross the network to real AWS resources. -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>auth</artifactId>
+        </dependency>
+
+        <!-- Anthropic LLM client, same library/model this project already verified for this exact
+             domain (docs/knowledge/latency-report.md) - see AnthropicMeetingLlmClient. -->
+        <dependency>
+            <groupId>com.anthropic</groupId>
+            <artifactId>anthropic-java</artifactId>
+            <version>2.34.0</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.squareup.okhttp3</groupId>
+            <artifactId>mockwebserver</artifactId>
+            <version>${mockwebserver.version}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <!-- Exposes test doubles (StubVectorIndexRepository, StubMeetingLlmClient, ...) to
+                 meeting-service's Lambda handler tests - same convention as common-lusha's. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>test-jar</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>

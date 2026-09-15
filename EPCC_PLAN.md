@@ -1674,3 +1674,145 @@ S3_HANDOFF_STATUS = COMPLETE / FROZEN
 ```
 D5_HANDOFF_STATUS = COMPLETE / FROZEN / DEPLOYED 2026-09-15 AWS DEV / LIVE-VERIFIED
 ```
+
+## 22. Meeting Knowledge Assistant V1 — MEETING_STATUS = CODE COMPLETE, NOT YET DEPLOYED (2026-09-16)
+
+Closes the assessment's own conclusion (§20's "no implementación ciega"): the pre-existing
+knowledge-backend/knowledge-retrieval-service is a single-tenant, no-auth demo over ONE fixed
+OpenSearch index (`finkok-manual`, a Finkok API manual - not meeting data, not multi-user). Meeting
+V1 is a new, parallel, multi-tenant SaaS product built from scratch on top of the existing control
+plane, reusing the existing RAG mechanism (embedding model, knn query shape, Claude Haiku 4.5
+LLM client pattern) rather than the existing single-tenant service code. `finkok-manual` and its
+467 chunks are untouched, not part of Meeting V1, not deleted (per explicit instruction).
+
+**Closed decisions (all per the user's own directive, not independently decided):** multi-tenant
+per-user documents, not a shared knowledge base (§1); V1 ingestion is user-uploaded
+.txt/.md/.docx/.pdf only - no audio/video/meeting-bot/calendar integration (§2); Claude Haiku 4.5
+stays the LLM, behind a swappable port for a future Luna migration, no multi-provider routing (§3);
+`MEETING_MONTHLY_REQUEST_LIMIT=200` ($14.99/mo), 1 successful question reaching the LLM = 1
+billable execution (§4); Amazon OpenSearch Serverless NextGen, `standbyReplicas=DISABLED` for
+scale-to-zero, shared collection + mandatory `userId` filter (never one collection/index per
+customer) (§5); Meeting stays a full fourth V1 product, included in FULL_BUNDLE, scope limited to
+upload→ingest→ask, not a videoconferencing platform (§6); target architecture Web/MCP → API Gateway
+→ Authorizer → entitlement → Lambda → ingestion/retrieval/LLM/usage/audit → OpenSearch, DynamoDB
+strictly control-plane (§7); original files retained (not ephemeral like D5), private
+per-user-prefixed S3, no permanent public URLs anywhere (§10).
+
+**New modules** (mirrors the established F003/F004/F005 pattern exactly):
+- `common/common-meeting` (new, com.cead groupId, Java 17): domain (`MeetingDocument`,
+  `DocumentStatus`, `IndexedChunk`, `ScoredChunk`), application ports + use cases
+  (`IngestDocumentUseCase`, `AskMeetingQuestionUseCase`, `RegisterDocumentUploadUseCase`,
+  `ListDocumentsUseCase`, `GetDocumentStatusUseCase`, `DeleteDocumentUseCase`), infrastructure
+  (`CompositeTextExtractor` [txt/md trivial, docx via the poi-ooxml already a dependency, pdf via
+  new PDFBox dependency], `SimpleTextChunker` [220-word windows, 40-word overlap],
+  `FunctionUrlEmbeddingProvider` [SigV4-signed calls to embedding-service's Function URL],
+  `AnthropicMeetingLlmClient` [same library/model/prompt-caching pattern as knowledge-backend's,
+  reimplemented rather than depended-on since services never depend on another service's classes
+  in this project], `OpenSearchServerlessVectorIndexRepository` [real OpenSearch Serverless client
+  over SigV4-signed HTTP, `bool`+`filter` tenant isolation deliberately chosen over the k-NN
+  plugin's own "efficient filter" sub-clause - the former strictly excludes non-matching hits from
+  the response regardless of engine internals, the property that actually matters for §8]).
+- `services/meeting-service` (new, com.cead groupId, Java 17, no local desktop mode - unlike
+  Mailchimp/Lusha this product never had one): 6 Lambda handlers (`MeetingRequestUploadLambdaHandler`
+  POST /meeting/documents, `MeetingListDocumentsLambdaHandler` GET /meeting/documents,
+  `MeetingDocumentStatusLambdaHandler`/`MeetingDeleteDocumentLambdaHandler` GET/DELETE
+  /meeting/documents/{id}, `MeetingAskLambdaHandler` POST /meeting/ask - the only metered one,
+  F005 reserve/commit/release - `MeetingIngestS3EventLambdaHandler`, S3-triggered not API-Gateway-
+  fronted, async so a large document never risks the request timeout), `MeetingDependencies` (manual
+  wiring, mirrors platform-service's `PlatformDependencies` rather than Lusha/Mailchimp's Spring-
+  component-scan style, since there is no existing local Spring app graph to reuse here),
+  `DynamoDbMeetingDocumentRepository`, `S3OriginalFileStore`, `S3PresignedUploadUrlIssuer`.
+- `services/embedding-service`: unchanged model/logic, `main.py`'s `/embed` endpoint gained a
+  `mode` field (`"query"` default - zero behavior change for the existing local knowledge-mcp/
+  knowledge-backend callers - or `"passage"` for ingestion-time embedding, matching e5-base's own
+  indexing-vs-query text-prefix convention already verified in docs/knowledge/current-rag-discovery.md).
+  Deployed as a Lambda container image via the pre-existing, previously-unused `Dockerfile.lambda`
+  (AWS Lambda Web Adapter, model weights baked into the image) - reached only through a SigV4-
+  signed (`AuthType=AWS_IAM`, never public) Function URL, no API Gateway route (pure internal
+  Lambda-to-Lambda traffic).
+- `infra/platform-cdk`: `MeetingDocumentsTable` (DynamoDB, partition userId/sort documentId,
+  RETAIN), `MeetingDocumentsBucket` (S3, private, encrypted, RETAIN - no lifecycle expiration,
+  unlike D5's deliberately-ephemeral bucket), `MeetingLlmApiKeySecret`, OpenSearch Serverless
+  collection `aloapp-meeting` (VECTORSEARCH, `standbyReplicas=DISABLED`) + encryption policy
+  (AWSOwnedKey) + network policy (AllowFromPublic - data-plane access still gated by SigV4 +
+  the data access policy, not by network reachability alone, avoiding a VPC/NAT gateway per §17)
+  + data access policy (principals: only `MeetingAskFunction`/`MeetingIngestFunction`'s roles),
+  `MeetingEmbeddingFunction` (`DockerImageFunction`) + its Function URL, 6 Meeting Lambdas, S3→
+  Lambda event notification (`meetingDocumentsBucket.addEventNotification` triggering
+  `MeetingIngestFunction`), 5 new protected API Gateway routes. IAM scoped per-function throughout
+  (own least-privilege review, not just trusted by construction - see the CDK test additions below).
+- `mcp/knowledge-mcp`: restructured to the `createServer({mode, ...})` F003+ pattern (was
+  previously a bare top-level script with no tests). Local mode's 3 tools
+  (`ensure_api_running`/`check_configuration`/`search_knowledge`) unchanged, still the old Finkok
+  demo. New SaaS mode: `upload_document` (reads a local file, orchestrates
+  register→presigned-PUT→report PENDING in one tool call - binary upload doesn't fit MCP stdio
+  cleanly, so MCP orchestrates the handoff rather than carrying the bytes itself, per §12),
+  `list_documents`, `get_document_status`, `delete_document`, `ask` - 5 tools, not 20 (§12).
+- `web/aloapp-web`: new `MeetingDocuments` component (upload/list/status/delete only - the Q&A
+  conversation stays MCP-only, no chat UI, per explicit instruction not to build one for V1),
+  shown in the Dashboard only when the MEETING entitlement is ACTIVE. `MEETING`/its $14.99 price
+  were already present in the product catalog from the earlier quota-decision session.
+
+**§8's gate - explicit regression tests, not assumed:**
+- `AskMeetingQuestionUseCaseMultiTenancyTest` (common-meeting): user A's question never retrieves
+  user B's chunks and vice versa, using a fake `VectorIndexRepository` that genuinely filters by
+  userId (not a stub that ignores it) - proves the use case passes the authenticated userId
+  through correctly. A second test proves user B's chunk text never appears in the prompt sent to
+  the LLM for user A's question.
+- `DocumentOwnershipMultiTenancyTest` (common-meeting) + `MeetingDocumentOwnershipHttpTest`
+  (meeting-service, through the real Lambda handlers with an Authorizer-supplied userId): A cannot
+  fetch/delete B's document and vice versa (404 DOCUMENT_NOT_FOUND either way, never confirms
+  whether an id belongs to someone else), each user's own document and its indexed
+  chunks/original file survive the other's attempted operations untouched, `list_documents` only
+  ever returns the caller's own.
+- CDK-level: `onlyMeetingAskAndIngestFunctionsGetOpenSearchAndEmbeddingEnvVars`,
+  `onlyMeetingAskFunctionGetsTheLlmApiKeySecretRef`,
+  `openSearchDataAccessPolicyNamesOnlyTheTwoMeetingLambdaRoles` - confirms in the actual
+  synthesized template (not just application-code intent) that only the two Lambdas that touch
+  OpenSearch/the embedding service/the LLM ever get those env vars, IAM grants, or are named as
+  OpenSearch data-access principals.
+
+**Verification so far (blocks A-H of §20's sequence; I-J pending the deploy gate below):** full
+root Maven reactor (`mvn clean test`, JDK 21) green, including common-meeting (29 tests: chunking,
+extraction [.txt/.md real content, .docx via a real generated XWPFDocument, .pdf/.docx corrupt-file
+handling], ingestion success/failure/empty-text/never-stuck-in-PROCESSING, both multi-tenancy
+suites above) and meeting-service (15 tests: entitlement/usage reserve-commit-release/audit wiring,
+the HTTP-layer ownership suite, S3-event key-parsing including a malformed-key-is-skipped-not-
+crashed case). `platform-cdk`: 19/19 tests green (3 new: DynamoDB table count 11, Lambda function
+count 36 [34 "ours" + 2 CDK-internal singletons - the pre-existing autoDeleteObjects one and a new
+BucketNotificationsHandler one for the S3 event trigger], secrets count 5, plus the 4 Meeting-
+specific regression tests above); `cdk synth` clean, including a real Docker build of the
+embedding-service container image (confirms `Dockerfile.lambda` - written but never exercised in
+an earlier phase - actually builds). `mcp/knowledge-mcp`: 10/10 new tests (local mode unchanged,
+saas mode's 5-tool set, upload_document's real local-file-read + presigned-PUT orchestration
+including a simulated PUT failure). `web/aloapp-web`: `tsc -b && vite build` clean, pre-existing
+7/7 tests still green (no UI test added for the new component - consistent with this project's
+already-flagged "no browser automation tool available this session" limitation for the rest of
+the Dashboard too).
+
+**Not yet done - blocks I/J's remainder, per §21's explicit gate #6 ("Para el primer deploy con
+nueva infraestructura Meeting: muéstrame el diff resumido y pide autorización"):**
+- Deploy to AWS DEV - awaiting the user's authorization on the `cdk diff` summary.
+- Real E2E DEV verification (§18: "MCP: real MCP client → knowledge-mcp SaaS → backend DEV") -
+  inherently needs the actual deployed stack, so it follows the deploy, not before it.
+- Setting the real `MeetingLlmApiKeySecret` value post-deploy (same `aws secretsmanager
+  put-secret-value` pattern as every other CDK-provisioned placeholder secret).
+- `MEETING_REAL_LLM_SMOKE`: deferred per §19 unless a safe, already-configured Anthropic DEV
+  credential and an insignificant-cost single real call are both confirmed after deploy.
+
+```
+MEETING_MULTI_TENANCY = PASS (unit + HTTP-layer regression tests; live AWS verification pending deploy)
+MEETING_INGESTION = PASS (unit tests; live verification pending deploy)
+MEETING_DOCUMENT_OWNERSHIP = PASS
+MEETING_OPEN_SEARCH = PASS (cdk synth verified; live collection/index behavior pending deploy)
+MEETING_RAG = PASS
+MEETING_AUTH = PASS
+MEETING_ENTITLEMENT = PASS
+MEETING_USAGE_LIMIT_200 = PASS
+MEETING_AUDIT = PASS
+MEETING_MCP_SAAS = PASS
+MEETING_WEB = PASS
+MEETING_AWS = PASS (synthesized and reviewed; not yet deployed)
+MEETING_DEV_E2E = PENDING (blocked on deploy authorization)
+MEETING_STATUS = CODE COMPLETE / AWAITING DEPLOY AUTHORIZATION
+```

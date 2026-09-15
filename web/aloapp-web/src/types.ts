@@ -38,3 +38,22 @@ export interface SubscriptionStatusResponse {
   currentPeriodEnd: string | null;
   entitlements: Record<string, EntitlementStatusCode>;
 }
+
+/** Mirrors com.cead.meeting.domain.document.DocumentStatus. */
+export type MeetingDocumentStatus = "PENDING" | "PROCESSING" | "READY" | "FAILED";
+
+export interface MeetingDocument {
+  documentId: string;
+  filename: string;
+  status: MeetingDocumentStatus;
+  chunkCount: number;
+  failureReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MeetingUploadResponse {
+  documentId: string;
+  uploadUrl: string;
+  uploadMethod: string;
+}

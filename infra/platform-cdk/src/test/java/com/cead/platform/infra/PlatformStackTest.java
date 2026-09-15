@@ -23,11 +23,12 @@ class PlatformStackTest {
     }
 
     @Test
-    void createsExactlyTenDynamoDbTablesOnDemandBilling() {
+    void createsExactlyElevenDynamoDbTablesOnDemandBilling() {
         Template template = synthesize();
         // Users, RefreshTokens, Integrations (F002) + Entitlements, Usage, Audit (F003) +
-        // GmailOAuthState (F004) + SetupSessions (Stage 4) + Subscriptions, StripeEvents (Block C).
-        template.resourceCountIs("AWS::DynamoDB::Table", 10);
+        // GmailOAuthState (F004) + SetupSessions (Stage 4) + Subscriptions, StripeEvents (Block C)
+        // + MeetingDocuments (Meeting V1 control-plane table, §7/§9).
+        template.resourceCountIs("AWS::DynamoDB::Table", 11);
         template.hasResourceProperties("AWS::DynamoDB::Table", Map.of("BillingMode", "PAY_PER_REQUEST"));
     }
 
@@ -44,19 +45,25 @@ class PlatformStackTest {
     }
 
     @Test
-    void createsTwentyEightLambdaFunctions() {
+    void createsThirtySixLambdaFunctions() {
         Template template = synthesize();
         // register, login, refresh, logout, authorizer (F002) + mailchimp export, import (F003) +
         // 7 gmail functions (F004): accounts, messages, message-by-id, search, connect,
         // disconnect, oauth-callback + 5 lusha functions (F005 + D5): usage, search, reveal-quote,
         // reveal, export + 3 Stage 4 functions: create-setup-session, setup-page, complete-setup +
         // 5 Block C functions: checkout, manage-products, portal, webhook, get-subscription-status
-        // (the last one added for Web V1's "view current plan" screen) = 27 of "ours" + 1 CDK-
-        // provisioned singleton custom-resource Lambda (D5's handoff bucket is this stack's first
-        // S3 bucket, and the first to use autoDeleteObjects(true) - CDK backs that with its own
-        // shared Lambda that empties the bucket on stack deletion, so cdk destroy never fails or
-        // leaves an orphaned non-empty bucket behind).
-        template.resourceCountIs("AWS::Lambda::Function", 28);
+        // (the last one added for Web V1's "view current plan" screen) + 6 Meeting V1 functions:
+        // ask, ingest (S3-triggered), request-upload, list-documents, document-status,
+        // delete-document + 1 Meeting embedding function (DockerImageFunction, container image) =
+        // 34 of "ours" + 2 CDK-provisioned singleton custom-resource Lambdas: D5's handoff bucket
+        // (first S3 bucket to use autoDeleteObjects(true) - CDK backs that with its own shared
+        // Lambda that empties the bucket on stack deletion, so cdk destroy never fails or leaves
+        // an orphaned non-empty bucket behind) + Meeting's meetingDocumentsBucket.addEventNotification
+        // (first bucket->Lambda S3 event trigger in this stack - CDK backs that with its own
+        // shared BucketNotificationsHandler custom resource, which calls S3's
+        // PutBucketNotificationConfiguration API at deploy time since CloudFormation has no native
+        // way to express this).
+        template.resourceCountIs("AWS::Lambda::Function", 36);
     }
 
     @Test
@@ -137,17 +144,19 @@ class PlatformStackTest {
         // public. Stage 4: POST /integrations/{provider}/setup (protected - mints a link); its
         // {token} sub-resource is deliberately public, see eightRoutesRemainPublic. Block C:
         // checkout, products, portal, subscription (GET, Web V1) - all four protected; webhook is
-        // deliberately public, see eightRoutesRemainPublic.
-        assertThat(customAuthMethods).hasSize(18);
+        // deliberately public, see eightRoutesRemainPublic. Meeting V1: documents (POST, GET),
+        // documents/{documentId} (GET, DELETE), ask (POST) - all five protected, none public
+        // (meetingIngestFn is S3-triggered, never fronted by API Gateway at all).
+        assertThat(customAuthMethods).hasSize(23);
     }
 
     @Test
-    void createsExactlyFourSecrets() {
+    void createsExactlyFiveSecrets() {
         Template template = synthesize();
         // jwt-signing-key (F002) + google-oauth-client (F004) + stripe-api-key,
-        // stripe-webhook-signing-secret (Block C) - all four CDK-provisioned placeholders, real
-        // values set post-deploy.
-        template.resourceCountIs("AWS::SecretsManager::Secret", 4);
+        // stripe-webhook-signing-secret (Block C) + meeting-llm-api-key (Meeting V1) - all five
+        // CDK-provisioned placeholders, real values set post-deploy.
+        template.resourceCountIs("AWS::SecretsManager::Secret", 5);
     }
 
     /**
@@ -223,10 +232,17 @@ class PlatformStackTest {
     @SuppressWarnings("unchecked")
     void handoffBucketIsPrivateEncryptedAndExpiresObjectsWithinADay() {
         Template template = synthesize();
+        // Two buckets exist since Meeting V1 (the handoff bucket + meetingDocumentsBucket) -
+        // identify D5's specifically by the one property only it has: a LifecycleConfiguration.
         Map<String, Map<String, Object>> buckets = template.findResources("AWS::S3::Bucket", Map.of());
-        assertThat(buckets).hasSize(1);
+        var withLifecycle =
+                buckets.values().stream()
+                        .map(b -> (Map<String, Object>) b.get("Properties"))
+                        .filter(p -> p.get("LifecycleConfiguration") != null)
+                        .toList();
+        assertThat(withLifecycle).hasSize(1);
 
-        var properties = (Map<String, Object>) buckets.values().iterator().next().get("Properties");
+        var properties = withLifecycle.get(0);
         var publicAccessBlock = (Map<String, Object>) properties.get("PublicAccessBlockConfiguration");
         assertThat(publicAccessBlock.get("BlockPublicAcls")).isEqualTo(true);
         assertThat(publicAccessBlock.get("BlockPublicPolicy")).isEqualTo(true);
@@ -238,6 +254,33 @@ class PlatformStackTest {
         assertThat(rules).hasSize(1);
         assertThat(rules.get(0).get("Status")).isEqualTo("Enabled");
         assertThat(rules.get(0).get("ExpirationInDays")).isEqualTo(1);
+    }
+
+    /**
+     * Meeting V1's original-document bucket (§10): private and encrypted like D5's, but
+     * deliberately no lifecycle expiration - these files are meant to persist, not be discarded.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void meetingDocumentsBucketIsPrivateEncryptedAndHasNoExpiration() {
+        Template template = synthesize();
+        Map<String, Map<String, Object>> buckets = template.findResources("AWS::S3::Bucket", Map.of());
+        var withoutLifecycle =
+                buckets.values().stream()
+                        .map(b -> (Map<String, Object>) b.get("Properties"))
+                        .filter(p -> p.get("LifecycleConfiguration") == null)
+                        .toList();
+        assertThat(withoutLifecycle).hasSize(1);
+
+        var properties = withoutLifecycle.get(0);
+        var publicAccessBlock = (Map<String, Object>) properties.get("PublicAccessBlockConfiguration");
+        assertThat(publicAccessBlock.get("BlockPublicAcls")).isEqualTo(true);
+        assertThat(publicAccessBlock.get("BlockPublicPolicy")).isEqualTo(true);
+        assertThat(publicAccessBlock.get("IgnorePublicAcls")).isEqualTo(true);
+        assertThat(publicAccessBlock.get("RestrictPublicBuckets")).isEqualTo(true);
+
+        var encryption = (Map<String, Object>) properties.get("BucketEncryption");
+        assertThat(encryption).isNotNull();
     }
 
     /**
@@ -278,6 +321,13 @@ class PlatformStackTest {
      * actual synthesized template rather than trusting it by construction alone. The Mailchimp
      * Lambdas' pattern-scoped secret ARN ({@code .../secret:aloapp/users/*}) is a real ARN prefix,
      * not the bare wildcard this check forbids.
+     *
+     * <p>One accepted exception, skipped by logical id: CDK's own {@code BucketNotificationsHandler}
+     * singleton custom resource (provisioned by {@code meetingDocumentsBucket.addEventNotification} -
+     * the first bucket-&gt;Lambda S3 event trigger in this stack) needs {@code s3:PutBucketNotification}
+     * on {@code Resource: "*"} - this is CDK framework-internal code, not this project's own IAM
+     * design, and {@code s3:PutBucketNotification} has no resource-level restriction in the
+     * underlying AWS API for this call shape regardless.
      */
     @Test
     @SuppressWarnings("unchecked")
@@ -286,14 +336,17 @@ class PlatformStackTest {
         Map<String, Map<String, Object>> policies = template.findResources("AWS::IAM::Policy", Map.of());
 
         assertThat(policies).isNotEmpty();
-        for (Map<String, Object> policy : policies.values()) {
-            var properties = (Map<String, Object>) policy.get("Properties");
+        for (Map.Entry<String, Map<String, Object>> entry : policies.entrySet()) {
+            if (entry.getKey().startsWith("BucketNotificationsHandler")) {
+                continue;
+            }
+            var properties = (Map<String, Object>) entry.getValue().get("Properties");
             var policyDocument = (Map<String, Object>) properties.get("PolicyDocument");
             var statements = (List<Map<String, Object>>) policyDocument.get("Statement");
             for (Map<String, Object> statement : statements) {
                 Object resource = statement.get("Resource");
                 List<Object> resources = resource instanceof List ? (List<Object>) resource : List.of(resource);
-                assertThat(resources).doesNotContain("*");
+                assertThat(resources).as(entry.getKey()).doesNotContain("*");
             }
         }
     }
@@ -356,5 +409,90 @@ class PlatformStackTest {
             var props = (Map<String, Object>) alias.get("Properties");
             assertThat(props.get("Name")).isEqualTo("live");
         }
+    }
+
+    /**
+     * Least-privilege check for Meeting V1's env vars, same lesson/pattern as
+     * {@link #onlyTheLushaExportAndMailchimpImportFunctionsGetTheHandoffBucketEnvVar}: only the
+     * two Lambdas that actually touch OpenSearch/the embedding service
+     * (MeetingAskLambdaHandler, MeetingIngestS3EventLambdaHandler) get those env vars - every
+     * other Meeting Lambda (and every non-Meeting Lambda) merely loads
+     * OpenSearchServerlessVectorIndexRepository/FunctionUrlEmbeddingProvider indirectly through
+     * MeetingDependencies's constructor but never calls them for its own route, and must never be
+     * handed connection details it has no matching IAM grant for.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void onlyMeetingAskAndIngestFunctionsGetOpenSearchAndEmbeddingEnvVars() {
+        Template template = synthesize();
+        Map<String, Map<String, Object>> functions = template.findResources("AWS::Lambda::Function", Map.of());
+
+        for (Map<String, Object> function : functions.values()) {
+            var properties = (Map<String, Object>) function.get("Properties");
+            String handler = String.valueOf(properties.get("Handler"));
+            var environment = (Map<String, Object>) properties.get("Environment");
+            if (environment == null) continue;
+            var variables = (Map<String, Object>) environment.get("Variables");
+            boolean hasOpenSearchEndpoint = variables.containsKey("OPENSEARCH_COLLECTION_ENDPOINT");
+            boolean hasEmbeddingUrl = variables.containsKey("EMBEDDING_FUNCTION_URL");
+
+            if (handler.contains("MeetingAskLambdaHandler") || handler.contains("MeetingIngestS3EventLambdaHandler")) {
+                assertThat(hasOpenSearchEndpoint).as(handler).isTrue();
+                assertThat(hasEmbeddingUrl).as(handler).isTrue();
+            } else {
+                assertThat(hasOpenSearchEndpoint).as(handler).isFalse();
+                assertThat(hasEmbeddingUrl).as(handler).isFalse();
+            }
+        }
+    }
+
+    /** Same pattern: only the one Lambda that calls Anthropic gets the LLM secret ref. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void onlyMeetingAskFunctionGetsTheLlmApiKeySecretRef() {
+        Template template = synthesize();
+        Map<String, Map<String, Object>> functions = template.findResources("AWS::Lambda::Function", Map.of());
+
+        for (Map<String, Object> function : functions.values()) {
+            var properties = (Map<String, Object>) function.get("Properties");
+            String handler = String.valueOf(properties.get("Handler"));
+            var environment = (Map<String, Object>) properties.get("Environment");
+            if (environment == null) continue;
+            var variables = (Map<String, Object>) environment.get("Variables");
+            boolean hasLlmKey = variables.containsKey("LLM_API_KEY_SECRET_REF");
+
+            if (handler.contains("MeetingAskLambdaHandler")) {
+                assertThat(hasLlmKey).as(handler).isTrue();
+            } else {
+                assertThat(hasLlmKey).as(handler).isFalse();
+            }
+        }
+    }
+
+    /** §8's IaC-level check: only MeetingAskFunction/MeetingIngestFunction's roles are named as OpenSearch data-access principals - no other Lambda can read/write the collection at all. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void openSearchDataAccessPolicyNamesOnlyTheTwoMeetingLambdaRoles() {
+        Template template = synthesize();
+        Map<String, Map<String, Object>> accessPolicies =
+                template.findResources("AWS::OpenSearchServerless::AccessPolicy", Map.of());
+        assertThat(accessPolicies).hasSize(1);
+
+        var properties = (Map<String, Object>) accessPolicies.values().iterator().next().get("Properties");
+        // Policy is an Fn::Join whose parts alternate literal JSON fragments with Fn::GetAtt role
+        // ARN tokens (resolved by CloudFormation at deploy time, not synth time) - assert on that
+        // structure directly rather than the (unresolved-at-synth) string content.
+        var policyJoin = (Map<String, Object>) properties.get("Policy");
+        var joinParts = (List<Object>) ((List<Object>) policyJoin.get("Fn::Join")).get(1);
+        List<String> referencedRoleLogicalIds =
+                joinParts.stream()
+                        .filter(Map.class::isInstance)
+                        .map(p -> (Map<String, Object>) p)
+                        .filter(p -> p.containsKey("Fn::GetAtt"))
+                        .map(p -> (String) ((List<Object>) p.get("Fn::GetAtt")).get(0))
+                        .toList();
+
+        assertThat(referencedRoleLogicalIds).hasSize(2);
+        assertThat(referencedRoleLogicalIds).allMatch(id -> id.startsWith("MeetingAskFunctionServiceRole") || id.startsWith("MeetingIngestFunctionServiceRole"));
     }
 }

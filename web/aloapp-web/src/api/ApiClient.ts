@@ -1,4 +1,4 @@
-import type { BillingProduct, SubscriptionStatusResponse, TokenPair } from "../types";
+import type { BillingProduct, MeetingDocument, MeetingUploadResponse, SubscriptionStatusResponse, TokenPair } from "../types";
 
 // No local Spring dev server implements the billing routes (they only exist as deployed Lambdas),
 // so unlike knowledge-web-app's localhost default, this defaults straight to the live deployed
@@ -92,4 +92,45 @@ export function createPortalSession(accessToken: string, returnUrl: string): Pro
 
 export function changeSubscriptionProduct(accessToken: string, product: string, action: "add" | "remove"): Promise<void> {
   return request("/billing/products", { method: "POST", body: JSON.stringify({ product: product.toLowerCase(), action }) }, accessToken);
+}
+
+// Meeting Knowledge Assistant V1 (§13: upload/list/status/delete only - conversation stays MCP-only).
+// These routes use the generic SaaS envelope ({success, data, ...}, F003 §8) that every product
+// Lambda (unlike platform-service's own billing/auth DTOs) returns - unwrapped here so callers get
+// the plain document shape.
+interface SaasEnvelope<T> {
+  success: boolean;
+  data: T;
+  executionId: string;
+}
+
+export async function requestMeetingDocumentUpload(accessToken: string, filename: string): Promise<MeetingUploadResponse> {
+  const envelope = await request<SaasEnvelope<MeetingUploadResponse>>(
+    "/meeting/documents",
+    { method: "POST", body: JSON.stringify({ filename }) },
+    accessToken
+  );
+  return envelope.data;
+}
+
+export async function listMeetingDocuments(accessToken: string): Promise<MeetingDocument[]> {
+  const envelope = await request<SaasEnvelope<MeetingDocument[]>>("/meeting/documents", { method: "GET" }, accessToken);
+  return envelope.data;
+}
+
+export async function deleteMeetingDocument(accessToken: string, documentId: string): Promise<void> {
+  await request<SaasEnvelope<unknown>>(`/meeting/documents/${encodeURIComponent(documentId)}`, { method: "DELETE" }, accessToken);
+}
+
+/** The actual file bytes never pass through the aloApp API - this PUTs directly to the presigned S3 URL requestMeetingDocumentUpload returned. */
+export async function uploadMeetingDocumentFile(uploadUrl: string, uploadMethod: string, file: File): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(uploadUrl, { method: uploadMethod, body: file });
+  } catch {
+    throw new ApiError(0, "NETWORK_ERROR", "No se pudo subir el archivo.");
+  }
+  if (!response.ok) {
+    throw new ApiError(response.status, "UPLOAD_FAILED", "No se pudo subir el archivo.");
+  }
 }

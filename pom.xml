@@ -40,6 +40,7 @@
         <jakarta.mail-api.version>2.1.5</jakarta.mail-api.version>
         <angus.mail.version>2.0.5</angus.mail.version>
         <stripe.version>33.4.0</stripe.version>
+        <pdfbox.version>3.0.3</pdfbox.version>
     </properties>
 
     <modules>
@@ -49,11 +50,13 @@
         <module>common/common-knowledge</module>
         <module>common/common-platform</module>
         <module>common/common-gmail</module>
+        <module>common/common-meeting</module>
         <module>services/mailchimp-service</module>
         <module>services/lusha-service</module>
         <module>services/knowledge-backend</module>
         <module>services/knowledge-retrieval-service</module>
         <module>services/platform-service</module>
         <module>services/gmail-service</module>
+        <module>services/meeting-service</module>
     </modules>
 </project>
