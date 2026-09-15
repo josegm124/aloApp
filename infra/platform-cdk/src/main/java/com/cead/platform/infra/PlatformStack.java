@@ -682,7 +682,15 @@ public class PlatformStack extends Stack {
                 .runtime(Runtime.JAVA_17)
                 .handler("com.cead.platform.lambda." + handlerSimpleClassName + "::handleRequest")
                 .code(Code.fromAsset(PLATFORM_LAMBDA_JAR_PATH))
-                .memorySize(512)
+                // 512 -> 1024: Web V1's first real browser use measured ~7s to load the dashboard -
+                // CloudWatch showed ~4.3-4.7s cold-start Duration on GetSubscriptionStatusFunction
+                // alone (2.0-2.2s Init + the rest), compounding with AuthorizerFunction's own cold
+                // start on the same request (API Gateway calls it first, sequentially). Lambda
+                // memory scales CPU proportionally, so this is the standard, low-risk lever for
+                // Java cold-start latency - same code, more resources, no logic change. Applies to
+                // every platform-service Lambda (auth/billing/setup) since they all share this
+                // helper; Mailchimp/Gmail/Lusha are untouched (not implicated in this report).
+                .memorySize(1024)
                 .timeout(Duration.seconds(15))
                 .environment(env)
                 .build();

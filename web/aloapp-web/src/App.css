@@ -156,8 +156,24 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0.4rem 0;
+  gap: 1rem;
+  padding: 0.5rem 0;
   border-bottom: 1px solid var(--color-border);
+}
+
+.product-name {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.product-icon {
+  font-size: 1.1rem;
+}
+
+.product-price {
+  color: var(--color-muted);
+  font-size: 0.8rem;
 }
 
 .status-active {

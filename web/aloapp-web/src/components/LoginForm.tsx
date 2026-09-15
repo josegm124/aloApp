@@ -32,7 +32,7 @@ export function LoginForm({ auth, onSwitchToRegister }: { auth: Auth; onSwitchTo
 
   return (
     <form className="auth-form" onSubmit={handleSubmit}>
-      <h1 className="app-title">aloApp</h1>
+      <h1 className="app-title">AloCode</h1>
       <h2>Iniciar sesión</h2>
       <label>
         Email
