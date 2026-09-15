@@ -230,4 +230,64 @@ class PlatformStackTest {
             }
         }
     }
+
+    /**
+     * SnapStart only activates for invocations through a published Version/Alias, never
+     * {@code $LATEST} - every platform-service Lambda gets a "live" alias regardless (so every one
+     * is independently versioned/rollback-able), but SnapStart itself is deliberately OFF for the
+     * 4 Lambdas that call the real Stripe API (see {@code authLambda}'s javadoc: SnapStart's frozen
+     * outbound-connection state broke that live network call when this was first tried, confirmed
+     * via a live E2E failure and reverted) - ON for the other 9 (auth, Authorizer, setup,
+     * GetSubscriptionStatus), which covers the actual reported complaint (Dashboard load latency).
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void snapStartIsOnForNonStripeLambdasAndOffForStripeCallingOnes() {
+        Template template = synthesize();
+
+        Map<String, Map<String, Object>> functions = template.findResources("AWS::Lambda::Function", Map.of());
+        Map<String, Map<String, Object>> platformFunctions =
+                functions.entrySet().stream()
+                        .filter(e -> {
+                            var props = (Map<String, Object>) e.getValue().get("Properties");
+                            String handler = String.valueOf(props.get("Handler"));
+                            return handler.startsWith("com.cead.platform.lambda.");
+                        })
+                        .collect(java.util.stream.Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+
+        // The 13 Lambdas built via authLambda(): register/login/refresh/logout/authorizer (5) +
+        // create-setup-session/setup-page/complete-setup (3) + checkout/manage-products/portal/
+        // webhook/get-subscription-status (5). Excludes Mailchimp/Gmail/Lusha, which use their own
+        // com.cead.prospect.lambda./com.cead.gmail.lambda. handler packages and aren't built via
+        // this helper.
+        assertThat(platformFunctions).hasSize(13);
+
+        java.util.Set<String> stripeCallingHandlers =
+                java.util.Set.of(
+                        "CreateCheckoutSessionLambdaHandler",
+                        "ManageSubscriptionProductsLambdaHandler",
+                        "CreatePortalSessionLambdaHandler",
+                        "StripeWebhookLambdaHandler");
+
+        int snapStartOnCount = 0;
+        for (Map<String, Object> function : platformFunctions.values()) {
+            var props = (Map<String, Object>) function.get("Properties");
+            String handler = String.valueOf(props.get("Handler"));
+            boolean isStripeCalling = stripeCallingHandlers.stream().anyMatch(handler::contains);
+            if (isStripeCalling) {
+                assertThat(props.get("SnapStart")).as(handler).isNull();
+            } else {
+                assertThat(props.get("SnapStart")).as(handler).isEqualTo(Map.of("ApplyOn", "PublishedVersions"));
+                snapStartOnCount++;
+            }
+        }
+        assertThat(snapStartOnCount).isEqualTo(9);
+
+        Map<String, Map<String, Object>> aliases = template.findResources("AWS::Lambda::Alias", Map.of());
+        assertThat(aliases).hasSize(13); // every platform Lambda still gets a "live" alias, SnapStart or not
+        for (Map<String, Object> alias : aliases.values()) {
+            var props = (Map<String, Object>) alias.get("Properties");
+            assertThat(props.get("Name")).isEqualTo("live");
+        }
+    }
 }

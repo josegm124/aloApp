@@ -4,6 +4,7 @@ import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyResponseEvent
 import com.cead.platform.api.dto.PlatformErrorResponse;
 import com.cead.platform.domain.billing.BillingProductNotSupportedException;
 import com.cead.platform.domain.billing.InvalidProductChangeException;
+import com.cead.platform.domain.billing.InvalidRedirectUrlException;
 import com.cead.platform.domain.billing.InvalidWebhookSignatureException;
 import com.cead.platform.domain.billing.StripeApiException;
 import com.cead.platform.domain.billing.SubscriptionAlreadyExistsException;
@@ -25,8 +26,8 @@ final class LambdaResponses {
     // caller (curl, MCP adapters) never triggered browser CORS enforcement, so this was invisible
     // until now. "*" is fine at this DEV/no-real-traffic stage (CORS is a browser-side read
     // restriction, not an auth boundary - the JWT Authorizer is what actually protects these
-    // routes); revisit alongside the returnUrl/successUrl/cancelUrl origin-allowlist hardening
-    // noted elsewhere before any non-DEV traffic.
+    // routes); the separate open-redirect risk on returnUrl/successUrl/cancelUrl is closed by
+    // AllowedRedirectOrigins, not by this CORS header.
     private static final Map<String, String> CORS_HEADERS = Map.of("Access-Control-Allow-Origin", "*");
 
     static APIGatewayProxyResponseEvent ok(Object body) {
@@ -83,6 +84,9 @@ final class LambdaResponses {
         }
         if (e instanceof InvalidProductChangeException) {
             return error(409, "INVALID_PRODUCT_CHANGE", e.getMessage());
+        }
+        if (e instanceof InvalidRedirectUrlException) {
+            return error(400, "INVALID_REDIRECT_URL", e.getMessage());
         }
         if (e instanceof InvalidWebhookSignatureException) {
             return error(400, "INVALID_WEBHOOK_SIGNATURE", "Webhook signature verification failed.");

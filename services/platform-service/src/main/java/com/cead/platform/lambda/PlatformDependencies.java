@@ -5,6 +5,7 @@ import com.cead.platform.application.auth.LogoutUseCase;
 import com.cead.platform.application.auth.RefreshTokenService;
 import com.cead.platform.application.auth.RefreshUseCase;
 import com.cead.platform.application.auth.RegisterUserUseCase;
+import com.cead.platform.application.billing.AllowedRedirectOrigins;
 import com.cead.platform.application.billing.CreateCheckoutSessionUseCase;
 import com.cead.platform.application.billing.CreatePortalSessionUseCase;
 import com.cead.platform.application.billing.GetSubscriptionStatusUseCase;
@@ -48,6 +49,9 @@ import com.stripe.StripeClient;
 import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.Set;
+import java.util.stream.Collectors;
 import software.amazon.awssdk.enhanced.dynamodb.DynamoDbEnhancedClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
@@ -187,12 +191,16 @@ final class PlatformDependencies {
                         System.getenv("STRIPE_PRICE_FULL_BUNDLE"));
         SubscriptionRepository subscriptionRepository = new DynamoDbSubscriptionRepository(enhancedClient, System.getenv("SUBSCRIPTIONS_TABLE_NAME"));
         StripeEventRepository stripeEventRepository = new DynamoDbStripeEventRepository(enhancedClient, System.getenv("STRIPE_EVENTS_TABLE_NAME"));
+        // Closes a real open-redirect gap (Web V1's first live use): fails closed on purpose - an
+        // unset/empty WEB_APP_ALLOWED_ORIGINS rejects every redirect rather than silently allowing
+        // any origin through, same fail-closed spirit as EntitlementChecker.
+        AllowedRedirectOrigins allowedRedirectOrigins = new AllowedRedirectOrigins(parseOrigins(System.getenv("WEB_APP_ALLOWED_ORIGINS")));
 
         this.createCheckoutSessionUseCase =
-                new CreateCheckoutSessionUseCase(subscriptionRepository, stripeGateway, stripeProductCatalog, clock);
+                new CreateCheckoutSessionUseCase(subscriptionRepository, stripeGateway, stripeProductCatalog, allowedRedirectOrigins, clock);
         this.manageSubscriptionProductsUseCase =
                 new ManageSubscriptionProductsUseCase(subscriptionRepository, stripeGateway, stripeProductCatalog);
-        this.createPortalSessionUseCase = new CreatePortalSessionUseCase(subscriptionRepository, stripeGateway);
+        this.createPortalSessionUseCase = new CreatePortalSessionUseCase(subscriptionRepository, stripeGateway, allowedRedirectOrigins);
         this.getSubscriptionStatusUseCase = new GetSubscriptionStatusUseCase(subscriptionRepository, entitlementRepository);
         this.processStripeWebhookUseCase =
                 new ProcessStripeWebhookUseCase(
@@ -221,5 +229,12 @@ final class PlatformDependencies {
 
     private static Duration parseDuration(String iso8601, Duration fallback) {
         return (iso8601 == null || iso8601.isBlank()) ? fallback : Duration.parse(iso8601);
+    }
+
+    private static Set<String> parseOrigins(String commaSeparated) {
+        if (commaSeparated == null || commaSeparated.isBlank()) {
+            return Set.of();
+        }
+        return Arrays.stream(commaSeparated.split(",")).map(String::trim).filter(s -> !s.isBlank()).collect(Collectors.toSet());
     }
 }

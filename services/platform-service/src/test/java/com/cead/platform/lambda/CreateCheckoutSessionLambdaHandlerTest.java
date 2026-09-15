@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyRequestEvent;
 import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyResponseEvent;
+import com.cead.platform.application.billing.AllowedRedirectOrigins;
 import com.cead.platform.application.billing.CreateCheckoutSessionUseCase;
 import com.cead.platform.application.billing.StripeProductCatalog;
 import com.cead.platform.domain.user.User;
@@ -16,6 +17,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class CreateCheckoutSessionLambdaHandlerTest {
@@ -25,7 +27,8 @@ class CreateCheckoutSessionLambdaHandlerTest {
     private final FakeStripeGateway stripeGateway = new FakeStripeGateway();
     private final StripeProductCatalog catalog =
             new StripeProductCatalog("price_mailchimp", "price_lusha", "price_gmail", "price_meeting", "price_bundle");
-    private final CreateCheckoutSessionUseCase useCase = new CreateCheckoutSessionUseCase(subscriptions, stripeGateway, catalog, clock);
+    private final CreateCheckoutSessionUseCase useCase =
+            new CreateCheckoutSessionUseCase(subscriptions, stripeGateway, catalog, new AllowedRedirectOrigins(Set.of("https://a")), clock);
     private final InMemoryUserRepository users = new InMemoryUserRepository();
     private final InMemoryAuditRepository audit = new InMemoryAuditRepository();
     private final CreateCheckoutSessionLambdaHandler handler = new CreateCheckoutSessionLambdaHandler(useCase, users, audit, clock);

@@ -18,10 +18,10 @@ import java.util.UUID;
  * payment method, invoices), never built manually (stripe-best-practices). Protected by the
  * TokenAuthorizer.
  *
- * <p>{@code returnUrl} is presently client-supplied with no allowlist - Web V1 (Block D) doesn't
- * exist yet to fix this to a known origin. Revisit before launch: an unvalidated redirect target
- * is an open-redirect risk once real users (not just this project's own DEV testing) reach this
- * route - see EPCC_PLAN.md's release-hardening checklist (I3).
+ * <p>{@code returnUrl} is validated against {@link com.cead.platform.application.billing.AllowedRedirectOrigins}
+ * before ever reaching Stripe - closes the open-redirect gap this javadoc used to flag as
+ * pending (found during Web V1's first live use, fixed alongside {@code successUrl}/
+ * {@code cancelUrl} on the checkout route).
  */
 public class CreatePortalSessionLambdaHandler
         implements RequestHandler<APIGatewayProxyRequestEvent, APIGatewayProxyResponseEvent> {

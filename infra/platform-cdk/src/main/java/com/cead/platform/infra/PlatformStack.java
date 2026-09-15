@@ -23,9 +23,11 @@ import software.amazon.awscdk.services.dynamodb.ProjectionType;
 import software.amazon.awscdk.services.dynamodb.Table;
 import software.amazon.awscdk.services.iam.Effect;
 import software.amazon.awscdk.services.iam.PolicyStatement;
+import software.amazon.awscdk.services.lambda.Alias;
 import software.amazon.awscdk.services.lambda.Code;
 import software.amazon.awscdk.services.lambda.Function;
 import software.amazon.awscdk.services.lambda.Runtime;
+import software.amazon.awscdk.services.lambda.SnapStartConf;
 import software.amazon.awscdk.services.secretsmanager.Secret;
 import software.constructs.Construct;
 
@@ -168,10 +170,10 @@ public class PlatformStack extends Stack {
 
         // The four auth routes stay public - no authorizer configured, unchanged from F002.
         Resource auth = api.getRoot().addResource("api").addResource("v1").addResource("auth");
-        auth.addResource("register").addMethod("POST", new LambdaIntegration(registerFn));
-        auth.addResource("login").addMethod("POST", new LambdaIntegration(loginFn));
-        auth.addResource("refresh").addMethod("POST", new LambdaIntegration(refreshFn));
-        auth.addResource("logout").addMethod("POST", new LambdaIntegration(logoutFn));
+        auth.addResource("register").addMethod("POST", new LambdaIntegration(liveAlias(registerFn)));
+        auth.addResource("login").addMethod("POST", new LambdaIntegration(liveAlias(loginFn)));
+        auth.addResource("refresh").addMethod("POST", new LambdaIntegration(liveAlias(refreshFn)));
+        auth.addResource("logout").addMethod("POST", new LambdaIntegration(liveAlias(logoutFn)));
 
         // Stage 4: credential onboarding (B1/B3). Also platform-service Lambdas, same as the four
         // auth routes above - provider-agnostic (mailchimp/lusha only, Gmail keeps its own OAuth
@@ -228,6 +230,13 @@ public class PlatformStack extends Stack {
         billingEnv.put("AUDIT_TABLE_NAME", auditTable.getTableName());
         billingEnv.put("SUBSCRIPTIONS_TABLE_NAME", subscriptionsTable.getTableName());
         billingEnv.put("STRIPE_EVENTS_TABLE_NAME", stripeEventsTable.getTableName());
+        // Closes a real open-redirect gap (Web V1's first live use) - AllowedRedirectOrigins fails
+        // closed, so checkout/portal would reject every redirect without this. Overridable via the
+        // CDK-invoker's own environment once a real deployed frontend origin exists (same
+        // env-driven-not-hardcoded pattern as the Stripe Price ids below); defaults to aloapp-web's
+        // local dev port so DEV testing keeps working without extra setup.
+        String webAppOrigins = envOrEmpty("WEB_APP_ALLOWED_ORIGINS");
+        billingEnv.put("WEB_APP_ALLOWED_ORIGINS", webAppOrigins.isBlank() ? "http://localhost:5174" : webAppOrigins);
         billingEnv.put("STRIPE_API_KEY_SECRET_REF", stripeApiKeySecret.getSecretName());
         // Deliberately NOT in the shared billingEnv (unlike the API key, which all 4 need): only
         // StripeWebhookFunction ever verifies a webhook signature, and only its role gets
@@ -248,11 +257,16 @@ public class PlatformStack extends Stack {
         billingEnv.put("STRIPE_PRICE_MEETING", envOrEmpty("STRIPE_PRICE_MEETING"));
         billingEnv.put("STRIPE_PRICE_FULL_BUNDLE", envOrEmpty("STRIPE_PRICE_FULL_BUNDLE"));
 
-        Function createCheckoutSessionFn = authLambda("CreateCheckoutSessionFunction", "CreateCheckoutSessionLambdaHandler", billingEnv);
+        // snapStart=false for all 4: they make a real outbound call to api.stripe.com via
+        // StripeApiGateway, and SnapStart's frozen-connection issue (see authLambda's javadoc)
+        // broke exactly this path when it was briefly enabled here - confirmed live, reverted.
+        Function createCheckoutSessionFn =
+                authLambda("CreateCheckoutSessionFunction", "CreateCheckoutSessionLambdaHandler", billingEnv, false);
         Function manageSubscriptionProductsFn =
-                authLambda("ManageSubscriptionProductsFunction", "ManageSubscriptionProductsLambdaHandler", billingEnv);
-        Function createPortalSessionFn = authLambda("CreatePortalSessionFunction", "CreatePortalSessionLambdaHandler", billingEnv);
-        Function stripeWebhookFn = authLambda("StripeWebhookFunction", "StripeWebhookLambdaHandler", billingEnv);
+                authLambda("ManageSubscriptionProductsFunction", "ManageSubscriptionProductsLambdaHandler", billingEnv, false);
+        Function createPortalSessionFn =
+                authLambda("CreatePortalSessionFunction", "CreatePortalSessionLambdaHandler", billingEnv, false);
+        Function stripeWebhookFn = authLambda("StripeWebhookFunction", "StripeWebhookLambdaHandler", billingEnv, false);
         stripeWebhookFn.addEnvironment("STRIPE_WEBHOOK_SIGNING_SECRET_REF", stripeWebhookSigningSecret.getSecretName());
 
         // GetSubscriptionStatus (Web V1): deliberately its OWN small env map, not billingEnv -
@@ -425,7 +439,7 @@ public class PlatformStack extends Stack {
 
         TokenAuthorizer jwtAuthorizer =
                 TokenAuthorizer.Builder.create(this, "JwtAuthorizer")
-                        .handler(authorizerFn)
+                        .handler(liveAlias(authorizerFn))
                         .identitySource("method.request.header.Authorization")
                         // D2a, final: caching disabled - every request is re-evaluated.
                         .resultsCacheTtl(Duration.seconds(0))
@@ -443,20 +457,20 @@ public class PlatformStack extends Stack {
         // real browser follows this link with no Bearer token, only the token itself.
         Resource integrationsSetup =
                 api.getRoot().addResource("integrations").addResource("{provider}").addResource("setup");
-        integrationsSetup.addMethod("POST", new LambdaIntegration(createSetupSessionFn), protectedRoute);
+        integrationsSetup.addMethod("POST", new LambdaIntegration(liveAlias(createSetupSessionFn)), protectedRoute);
         Resource integrationsSetupToken = integrationsSetup.addResource("{token}");
-        integrationsSetupToken.addMethod("GET", new LambdaIntegration(setupPageFn));
-        integrationsSetupToken.addMethod("POST", new LambdaIntegration(completeSetupFn));
+        integrationsSetupToken.addMethod("GET", new LambdaIntegration(liveAlias(setupPageFn)));
+        integrationsSetupToken.addMethod("POST", new LambdaIntegration(liveAlias(completeSetupFn)));
 
         // Block C: Stripe billing. /billing/webhook is deliberately public - same reasoning as
         // Gmail's OAuth callback and Stage 4's setup-page routes: Stripe cannot send a Bearer
         // token, authenticity comes from signature verification inside the handler instead.
         Resource billing = api.getRoot().addResource("billing");
-        billing.addResource("checkout").addMethod("POST", new LambdaIntegration(createCheckoutSessionFn), protectedRoute);
-        billing.addResource("products").addMethod("POST", new LambdaIntegration(manageSubscriptionProductsFn), protectedRoute);
-        billing.addResource("portal").addMethod("POST", new LambdaIntegration(createPortalSessionFn), protectedRoute);
-        billing.addResource("webhook").addMethod("POST", new LambdaIntegration(stripeWebhookFn));
-        billing.addResource("subscription").addMethod("GET", new LambdaIntegration(getSubscriptionStatusFn), protectedRoute);
+        billing.addResource("checkout").addMethod("POST", new LambdaIntegration(liveAlias(createCheckoutSessionFn)), protectedRoute);
+        billing.addResource("products").addMethod("POST", new LambdaIntegration(liveAlias(manageSubscriptionProductsFn)), protectedRoute);
+        billing.addResource("portal").addMethod("POST", new LambdaIntegration(liveAlias(createPortalSessionFn)), protectedRoute);
+        billing.addResource("webhook").addMethod("POST", new LambdaIntegration(liveAlias(stripeWebhookFn)));
+        billing.addResource("subscription").addMethod("GET", new LambdaIntegration(liveAlias(getSubscriptionStatusFn)), protectedRoute);
 
         Resource gmail = api.getRoot().addResource("gmail");
         Resource gmailAccounts = gmail.addResource("accounts");
@@ -678,21 +692,65 @@ public class PlatformStack extends Stack {
     }
 
     private Function authLambda(String id, String handlerSimpleClassName, Map<String, String> env) {
-        return Function.Builder.create(this, id)
-                .runtime(Runtime.JAVA_17)
-                .handler("com.cead.platform.lambda." + handlerSimpleClassName + "::handleRequest")
-                .code(Code.fromAsset(PLATFORM_LAMBDA_JAR_PATH))
-                // 512 -> 1024: Web V1's first real browser use measured ~7s to load the dashboard -
-                // CloudWatch showed ~4.3-4.7s cold-start Duration on GetSubscriptionStatusFunction
-                // alone (2.0-2.2s Init + the rest), compounding with AuthorizerFunction's own cold
-                // start on the same request (API Gateway calls it first, sequentially). Lambda
-                // memory scales CPU proportionally, so this is the standard, low-risk lever for
-                // Java cold-start latency - same code, more resources, no logic change. Applies to
-                // every platform-service Lambda (auth/billing/setup) since they all share this
-                // helper; Mailchimp/Gmail/Lusha are untouched (not implicated in this report).
-                .memorySize(1024)
-                .timeout(Duration.seconds(15))
-                .environment(env)
+        return authLambda(id, handlerSimpleClassName, env, true);
+    }
+
+    /**
+     * @param snapStart Real bug found live, right after first enabling this unconditionally:
+     *     SnapStart snapshots the JVM's live state, including any already-established outbound
+     *     TLS/HTTP connections - restoring that snapshot into a new execution environment does NOT
+     *     transparently re-negotiate those connections. {@code StripeApiGateway}'s real outbound
+     *     call to api.stripe.com started failing (empty/malformed 500s, no application-level
+     *     exception logged - the failure never reached our own exception handling) the moment
+     *     SnapStart was enabled for the 4 Lambdas that call Stripe, while GetSubscriptionStatusFunction
+     *     (DynamoDB-only, via the AWS SDK's own SnapStart-aware clients) kept working fine. The
+     *     correct fix is AWS's Runtime Hooks API ({@code beforeCheckpoint}/{@code afterRestore}) to
+     *     force a fresh StripeClient after every restore, which needs a newer aws-lambda-java-core
+     *     than this project currently depends on (1.4.0 predates it) - real enough scope to do
+     *     deliberately, not bundled into this fix. Until then, SnapStart is deliberately OFF for
+     *     CreateCheckoutSessionFunction/ManageSubscriptionProductsFunction/CreatePortalSessionFunction/
+     *     StripeWebhookFunction specifically, and stays ON for everything else (auth, Authorizer,
+     *     setup, GetSubscriptionStatusFunction) - covers the actual reported complaint (Dashboard
+     *     load latency, driven by GetSubscriptionStatusFunction + AuthorizerFunction) without the
+     *     confirmed-broken Stripe path.
+     */
+    private Function authLambda(String id, String handlerSimpleClassName, Map<String, String> env, boolean snapStart) {
+        Function.Builder builder =
+                Function.Builder.create(this, id)
+                        .runtime(Runtime.JAVA_17)
+                        .handler("com.cead.platform.lambda." + handlerSimpleClassName + "::handleRequest")
+                        .code(Code.fromAsset(PLATFORM_LAMBDA_JAR_PATH))
+                        // 512 -> 1024: Web V1's first real browser use measured ~7s to load the
+                        // dashboard - CloudWatch showed ~4.3-4.7s cold-start Duration on
+                        // GetSubscriptionStatusFunction alone (2.0-2.2s Init + the rest), compounding
+                        // with AuthorizerFunction's own cold start on the same request (API Gateway
+                        // calls it first, sequentially). Lambda memory scales CPU proportionally, so
+                        // this is the standard, low-risk lever for Java cold-start latency - same
+                        // code, more resources, no logic change. Applies to every platform-service
+                        // Lambda (auth/billing/setup) since they all share this helper; Mailchimp/
+                        // Gmail/Lusha are untouched (not implicated in this report).
+                        .memorySize(1024)
+                        .timeout(Duration.seconds(15))
+                        .environment(env);
+        if (snapStart) {
+            // Requires invoking through a published Version/Alias, never $LATEST - see liveAlias()
+            // below, applied at every call site that registers a route/authorizer.
+            builder = builder.snapStart(SnapStartConf.ON_PUBLISHED_VERSIONS);
+        }
+        return builder.build();
+    }
+
+    /**
+     * SnapStart only activates for invocations through a published Version/Alias, never
+     * {@code $LATEST} - every route/authorizer registration below uses this alias, not the bare
+     * Function, so every deploy's new code gets a new Version and the alias moves to point at it.
+     * IAM grants still target the underlying Function (the execution role is shared across
+     * versions/aliases, unaffected by which one is invoked).
+     */
+    private Alias liveAlias(Function fn) {
+        return Alias.Builder.create(this, fn.getNode().getId() + "Alias")
+                .aliasName("live")
+                .version(fn.getCurrentVersion())
                 .build();
     }
 

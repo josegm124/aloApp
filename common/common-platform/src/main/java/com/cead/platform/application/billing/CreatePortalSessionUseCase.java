@@ -9,13 +9,17 @@ public class CreatePortalSessionUseCase {
 
     private final SubscriptionRepository subscriptions;
     private final StripeGateway stripeGateway;
+    private final AllowedRedirectOrigins allowedRedirectOrigins;
 
-    public CreatePortalSessionUseCase(SubscriptionRepository subscriptions, StripeGateway stripeGateway) {
+    public CreatePortalSessionUseCase(
+            SubscriptionRepository subscriptions, StripeGateway stripeGateway, AllowedRedirectOrigins allowedRedirectOrigins) {
         this.subscriptions = subscriptions;
         this.stripeGateway = stripeGateway;
+        this.allowedRedirectOrigins = allowedRedirectOrigins;
     }
 
     public String execute(UserId userId, String returnUrl) {
+        allowedRedirectOrigins.require(returnUrl);
         String customerId =
                 subscriptions
                         .find(userId)
