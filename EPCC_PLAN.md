@@ -605,11 +605,17 @@ nested STOP condition about idempotency-via-schema-change never triggered.
 
 **3. Period abstraction.** New `UsagePeriod` (`periodId`, `start`, `end`) and `UsagePeriodProvider`
 (`currentPeriod(userId, product)`) domain types - `UsageChecker` no longer computes a period
-itself. Wired implementation: `CalendarMonthUsagePeriodProvider`, explicitly marked
+itself. Wired implementation at the time: `CalendarMonthUsagePeriodProvider`, explicitly marked
 NON-AUTHORITATIVE in its own javadoc - a placeholder only, since no Stripe/subscription
-billing-anchor data exists yet. A future authoritative implementation is a drop-in Spring bean
-swap: `UsageChecker`, `UsageCounterRepository`, and the DynamoDB schema (an opaque `periodId`
-string inside the existing `productPeriod` sort key) already support it with zero further change.
+billing-anchor data existed yet.
+
+**RESOLVED 2026-09-15**: `StripeSubscriptionUsagePeriodProvider` replaced it as exactly the
+drop-in Spring bean swap this paragraph anticipated - `UsageChecker`, `UsageCounterRepository`,
+and the DynamoDB schema needed zero further change. `periodId` now derives from the user's real
+`Subscription.currentPeriodEnd` (Block C, sourced from Stripe webhooks); `start` is computed as
+`end.minusMonths(1)` (valid since every one of aloApp's five closed-catalog products is a
+monthly-interval Price). Wired into Mailchimp/Gmail/Lusha's Spring contexts, deployed, live
+cold-start-verified.
 
 **4. Lazy reset preserved.** No cron/EventBridge/table-wide reset was added. A new `periodId` is
 still just a key nobody has written yet; old periods' rows are left as-is (never mutated or swept)

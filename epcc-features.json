@@ -704,7 +704,7 @@
       "planReference": "EPCC_PLAN.md#12-f004a--usage-semantics-correction"
     },
     {
-      "note": "Authoritative Stripe/subscription billing-cycle UsagePeriodProvider: DEFERRED UNTIL BILLING PHASE (F004A, 2026-09-13). CalendarMonthUsagePeriodProvider is a non-authoritative placeholder wired today - a real implementation reading a subscription's actual billing-anchor date is a drop-in Spring bean swap once Stripe/subscription persistence exists, with zero change needed to UsageChecker, UsageCounterRepository, or the DynamoDB schema.",
+      "note": "RESOLVED 2026-09-15: StripeSubscriptionUsagePeriodProvider replaces CalendarMonthUsagePeriodProvider as a drop-in Spring bean swap, exactly as this note anticipated. periodId derives from the user's real Subscription.currentPeriodEnd (sourced from Stripe webhooks via Block C); start = end.minusMonths(1), valid because every one of aloApp's five closed-catalog products is a monthly-interval Price. Wired into Mailchimp/Gmail/Lusha's Spring contexts, deployed, live cold-start-verified. Zero change to UsageChecker/UsageCounterRepository/DynamoDB schema, as designed.",
       "planReference": "EPCC_PLAN.md#12-f004a--usage-semantics-correction"
     }
   ],
