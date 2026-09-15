@@ -1,0 +1,98 @@
+name: CI
+
+# Deliberately CI only, no CD: this project's own AWS-deploy discipline requires a fresh, explicit,
+# human authorization + reviewed `cdk diff` before every single deploy (see epcc-progress.md) - an
+# auto-deploy-on-merge job would violate that on every push. Deployment stays a deliberate,
+# manually-run `cdk deploy` action, same as every deploy this project has done so far.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  java:
+    name: Java reactor + platform-cdk
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # JDK 21 for the whole build - CLAUDE.md's own documented requirement: the knowledge-*
+      # modules need 21 to compile, and it still emits correct Java 17 bytecode for the other
+      # modules (mailchimp-service/lusha-service/platform-service/gmail-service).
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Build and test the root reactor
+        run: mvn -B clean verify
+
+      # infra/platform-cdk is deliberately outside the root reactor (its own pom.xml, see that
+      # pom's own description) - its tests reference the just-built service jars by relative path
+      # (e.g. PlatformStackTest's default PLATFORM_LAMBDA_JAR_PATH), so this must run in the same
+      # job, after the reactor build above, on the same workspace - not a separate parallel job.
+      - name: Build and test platform-cdk
+        working-directory: infra/platform-cdk
+        run: mvn -B clean verify
+
+  mcp-node:
+    name: MCP adapter (${{ matrix.dir }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        dir: [mcp/mailchimp-mcp, mcp/lusha-mcp, mcp/gmail-mcp, mcp/shared]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dependencies
+        working-directory: ${{ matrix.dir }}
+        # mcp/shared has no lockfile (small shared test-only module) - the rest do.
+        run: npm ci || npm install
+      - name: Test
+        working-directory: ${{ matrix.dir }}
+        run: npm test
+
+  email-mcp:
+    name: email-mcp (Python)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        working-directory: mcp/email-mcp
+        run: pip install -e . -r requirements-dev.txt
+      - name: Lint
+        working-directory: mcp/email-mcp
+        run: ruff check .
+      - name: Test
+        working-directory: mcp/email-mcp
+        run: pytest
+
+  web-apps:
+    name: Web app (${{ matrix.dir }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        dir: [web/knowledge-web-app, web/aloapp-web]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dependencies
+        working-directory: ${{ matrix.dir }}
+        run: npm install --legacy-peer-deps
+      - name: Build
+        working-directory: ${{ matrix.dir }}
+        run: npm run build
+      - name: Test
+        working-directory: ${{ matrix.dir }}
+        run: npm test
