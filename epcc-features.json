@@ -9,7 +9,7 @@
     "subtasks[].status"
   ],
   "_planReference": "EPCC_PLAN.md",
-  "_currentStatusNote": "2026-09-15: F001/F002/F003 backend/F004 backend/F004A/F005 core backend and Block C (Stripe Billing/Payments) are all COMPLETE / FROZEN, deployed and live-E2E-verified in AWS DEV + Stripe TEST MODE. Historical notes below describe earlier sessions; _stage1-_stage4 and _blockC supersede their respective areas' status. Next stage: WEB_V1 (not started).",
+  "_currentStatusNote": "2026-09-15: F001-F005/F004A and Block C (Stripe Billing/Payments) are all COMPLETE / FROZEN, deployed and live-E2E-verified. Web V1 (minimal scope: auth + billing) is IN_PROGRESS - its one backend addition (GET /billing/subscription) is deployed and live-verified; its frontend (web/aloapp-web) is code-complete with passing build/tests but not yet visually verified in a browser or deployed anywhere. See _webV1 for detail.",
   "_stage1": {
     "status": "COMPLETE / FROZEN",
     "completedAt": "2026-09-13",
@@ -736,6 +736,27 @@
     "deferred": [
       "Stripe Tax (explicit user decision, before charging real US/EU customers)",
       "PAYMENT_FAILURE_FLOW's exact invoice.payment_failed live trigger - needs raw-card-data API access or a real hosted-Checkout/Elements browser flow"
+    ]
+  },
+  "_webV1": {
+    "status": "IN_PROGRESS",
+    "scope": "MINIMAL, user-confirmed: auth (register/login) + billing (view plan, subscribe/change products via Stripe Checkout, manage billing via Stripe Portal). No functional per-product UI (Mailchimp/Lusha/Gmail/Meeting stay MCP-only).",
+    "backendAddition": {
+      "endpoint": "GET /billing/subscription - new read-only Lambda (GetSubscriptionStatusUseCase/GetSubscriptionStatusLambdaHandler), needed because no existing route could answer 'what's my current plan'.",
+      "status": "DEPLOYED and live-verified: 200 with correct {status, products, currentPeriodEnd, entitlements} shape for an unauthenticated-then-registered fresh user (status=NONE, all entitlements INACTIVE), 401 without a Bearer token.",
+      "realBugFound": "Same bug class as Block C's webhook-secret-ref fix, caught a second time: this new function initially reused the shared billingEnv map (for the 2 table names it needs), which also carries STRIPE_API_KEY_SECRET_REF - but this handler never touches Stripe at all and has no matching IAM grant, so it crashed at cold start with the same AccessDenied pattern. Fixed by giving it its own minimal env map instead of reusing billingEnv wholesale; regression test added (PlatformStackTest.getSubscriptionStatusFunctionGetsNoStripeSecretRefEnvVars) asserting no Stripe secret ref env var reaches this function."
+    },
+    "frontend": {
+      "app": "web/aloapp-web - new standalone app, same stack/conventions as web/knowledge-web-app (React 18 + Vite + TypeScript + Vitest, no router/CSS-framework/state-library), knowledge-web-app untouched.",
+      "screens": "LoginForm, RegisterForm, Dashboard (plan/entitlements view, subscribe/add/remove product, manage billing) - App.tsx is a plain useState screen switcher, no routing library needed for this few screens.",
+      "status": "Build (tsc -b && vite build) and full test suite (7/7 vitest, incl. a real login->expired-access-token->transparent-refresh->logout cycle against mocks matching the real backend's actual JSON contract) both green. Dev server verified to serve the app correctly (curl-checked).",
+      "notVerified": "NOT visually/interactively tested in a real browser - no browser automation tool was available this session. NOT deployed anywhere (no S3+CloudFront or other static host set up yet).",
+      "knownGapNotFixed": "CreatePortalSessionLambdaHandler's javadoc already flagged returnUrl/successUrl/cancelUrl as client-supplied with no origin allowlist (open-redirect risk) - tracked as a release-hardening item, deliberately not fixed in this pass to keep scope to what was asked."
+    },
+    "nextSteps": [
+      "User to run `npm run dev` and visually verify the app themselves",
+      "Deploy aloapp-web somewhere (S3+CloudFront or similar) once verified",
+      "Fix the returnUrl/successUrl/cancelUrl open-redirect gap before any non-DEV traffic"
     ]
   }
 }

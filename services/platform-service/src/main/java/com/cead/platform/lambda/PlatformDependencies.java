@@ -7,6 +7,7 @@ import com.cead.platform.application.auth.RefreshUseCase;
 import com.cead.platform.application.auth.RegisterUserUseCase;
 import com.cead.platform.application.billing.CreateCheckoutSessionUseCase;
 import com.cead.platform.application.billing.CreatePortalSessionUseCase;
+import com.cead.platform.application.billing.GetSubscriptionStatusUseCase;
 import com.cead.platform.application.billing.ManageSubscriptionProductsUseCase;
 import com.cead.platform.application.billing.ProcessStripeWebhookUseCase;
 import com.cead.platform.application.billing.StripeGateway;
@@ -77,6 +78,7 @@ final class PlatformDependencies {
     final CreateCheckoutSessionUseCase createCheckoutSessionUseCase;
     final ManageSubscriptionProductsUseCase manageSubscriptionProductsUseCase;
     final CreatePortalSessionUseCase createPortalSessionUseCase;
+    final GetSubscriptionStatusUseCase getSubscriptionStatusUseCase;
     final ProcessStripeWebhookUseCase processStripeWebhookUseCase;
     /** Resolved once at cold start, reused across warm invocations - passed per-request to {@link ProcessStripeWebhookUseCase#execute}. */
     final String stripeWebhookSigningSecret;
@@ -191,6 +193,7 @@ final class PlatformDependencies {
         this.manageSubscriptionProductsUseCase =
                 new ManageSubscriptionProductsUseCase(subscriptionRepository, stripeGateway, stripeProductCatalog);
         this.createPortalSessionUseCase = new CreatePortalSessionUseCase(subscriptionRepository, stripeGateway);
+        this.getSubscriptionStatusUseCase = new GetSubscriptionStatusUseCase(subscriptionRepository, entitlementRepository);
         this.processStripeWebhookUseCase =
                 new ProcessStripeWebhookUseCase(
                         stripeGateway, stripeEventRepository, subscriptionRepository, entitlementRepository, stripeProductCatalog, auditRepository, clock);

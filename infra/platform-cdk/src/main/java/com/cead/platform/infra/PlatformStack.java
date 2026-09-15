@@ -236,6 +236,19 @@ public class PlatformStack extends Stack {
         Function stripeWebhookFn = authLambda("StripeWebhookFunction", "StripeWebhookLambdaHandler", billingEnv);
         stripeWebhookFn.addEnvironment("STRIPE_WEBHOOK_SIGNING_SECRET_REF", stripeWebhookSigningSecret.getSecretName());
 
+        // GetSubscriptionStatus (Web V1): deliberately its OWN small env map, not billingEnv -
+        // this handler never touches Stripe/StripeGateway at all (read-only DynamoDB lookups), so
+        // it must never receive STRIPE_API_KEY_SECRET_REF either. Block C's first live E2E run
+        // already caught this exact bug class once for the webhook signing secret ref (see the
+        // scoped-env-var fix above and PlatformStackTest); reusing billingEnv wholesale here would
+        // silently reintroduce it for the API key ref instead - PlatformDependencies eagerly
+        // resolves every secret ref env var it's given, regardless of which handler needs it.
+        Map<String, String> subscriptionStatusEnv = new HashMap<>();
+        subscriptionStatusEnv.put("SUBSCRIPTIONS_TABLE_NAME", subscriptionsTable.getTableName());
+        subscriptionStatusEnv.put("ENTITLEMENTS_TABLE_NAME", entitlementsTable.getTableName());
+        Function getSubscriptionStatusFn =
+                authLambda("GetSubscriptionStatusFunction", "GetSubscriptionStatusLambdaHandler", subscriptionStatusEnv);
+
         // Checkout: looks up the user's email, creates/reuses a Stripe Customer, writes the
         // pre-confirmation Subscription placeholder row.
         usersTable.grantReadData(createCheckoutSessionFn);
@@ -266,6 +279,11 @@ public class PlatformStack extends Stack {
         auditTable.grantWriteData(stripeWebhookFn);
         stripeApiKeySecret.grantRead(stripeWebhookFn);
         stripeWebhookSigningSecret.grantRead(stripeWebhookFn);
+
+        // GetSubscriptionStatus (Web V1): read-only lookup of the user's own subscription +
+        // entitlements, no Stripe API call at all - no stripeApiKeySecret grant needed.
+        subscriptionsTable.grantReadData(getSubscriptionStatusFn);
+        entitlementsTable.grantReadData(getSubscriptionStatusFn);
 
         // F003: Mailchimp Lambdas. Neither validates JWTs itself or needs the signing-key secret -
         // the Authorizer already resolved userId before either of these is ever invoked.
@@ -419,6 +437,7 @@ public class PlatformStack extends Stack {
         billing.addResource("products").addMethod("POST", new LambdaIntegration(manageSubscriptionProductsFn), protectedRoute);
         billing.addResource("portal").addMethod("POST", new LambdaIntegration(createPortalSessionFn), protectedRoute);
         billing.addResource("webhook").addMethod("POST", new LambdaIntegration(stripeWebhookFn));
+        billing.addResource("subscription").addMethod("GET", new LambdaIntegration(getSubscriptionStatusFn), protectedRoute);
 
         Resource gmail = api.getRoot().addResource("gmail");
         Resource gmailAccounts = gmail.addResource("accounts");

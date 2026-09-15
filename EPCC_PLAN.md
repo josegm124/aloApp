@@ -1480,3 +1480,53 @@ STAGE_3_STATUS = COMPLETE / FROZEN
 STAGE_4_STATUS = COMPLETE / FROZEN
 NEXT_STAGE = WEB_V1
 ```
+
+## 20. Web V1 — WEB_V1_STATUS = IN_PROGRESS (2026-09-15)
+
+Scope closed with the user before any code: **minimal** - auth (register/login) + billing (view
+current plan/entitlements, subscribe/change products via Stripe Checkout, manage billing via the
+Stripe Customer Portal). No functional per-product UI (Mailchimp/Lusha/Gmail/Meeting stay MCP-only
+for V1). Stack: reuse `web/knowledge-web-app`'s conventions (React 18 + Vite + TypeScript + Vitest,
+no router/CSS-framework/state-management library) as a new, separate app -
+`knowledge-web-app` itself untouched.
+
+**Backend gap found before any frontend code was written**: no existing route could answer "what's
+the user's current plan" - Block C only has `POST /billing/{checkout,products,portal,webhook}`.
+Added `GET /billing/subscription` (read-only, protected, no entitlement check - a user with no
+subscription yet must still be able to see that) after explicit confirmation. Deployed to DEV,
+live-verified: `200` with the correct `{status, products, currentPeriodEnd, entitlements}` shape
+for a fresh user (`status: "NONE"`, all four entitlements `INACTIVE`), `401` without a Bearer token.
+
+**Real bug found and fixed (same class as Block C's webhook-secret-ref bug, caught a second time)**:
+`GetSubscriptionStatusFunction` initially reused the shared `billingEnv` map for its two table
+names, which also carries `STRIPE_API_KEY_SECRET_REF` - this handler never touches Stripe at all
+and has no matching IAM grant, so it crashed at cold start with the identical `AccessDenied`
+pattern the earlier fix addressed for the other three billing Lambdas. Fixed by giving it its own
+minimal env map instead of reusing `billingEnv` wholesale (not by widening IAM). Regression test
+added (`PlatformStackTest.getSubscriptionStatusFunctionGetsNoStripeSecretRefEnvVars`), generalizing
+the earlier webhook-specific test's lesson: **no Lambda should ever reuse a shared env map wholesale
+without checking every key it carries actually matches that Lambda's IAM grants.**
+
+**Frontend** (`web/aloapp-web`, new app): `LoginForm`/`RegisterForm`/`Dashboard` (plan/entitlements,
+subscribe, add/remove product, manage billing), `useAuth` hook (JWT `localStorage` persistence,
+transparent refresh-on-expiry), typed `ApiClient` matching the real backend contract exactly (field
+names verified against the actual DTOs, not assumed). Build (`tsc -b && vite build`) and the full
+Vitest suite (7/7, including a real login → expired-access-token → transparent-refresh → logout
+cycle) both pass. Dev server verified to serve the app correctly.
+
+```
+WEB_V1_BACKEND_ENDPOINT = DEPLOYED / LIVE-VERIFIED
+WEB_V1_FRONTEND_BUILD = PASS
+WEB_V1_FRONTEND_TESTS = PASS (7/7)
+WEB_V1_FRONTEND_VISUAL_VERIFICATION = NOT DONE (no browser automation tool available this session)
+WEB_V1_FRONTEND_DEPLOYED = NO
+WEB_V1_STATUS = IN_PROGRESS
+```
+
+**Known gap, deliberately not fixed in this pass** (to keep scope to what was asked):
+`CreatePortalSessionLambdaHandler`'s javadoc already flagged `returnUrl`/`successUrl`/`cancelUrl` as
+client-supplied with no origin allowlist - a real open-redirect risk once non-DEV-testing traffic
+reaches these routes. Tracked as a release-hardening item.
+
+**Next**: user to run `npm run dev` and visually verify the app; deploy `aloapp-web` somewhere
+(S3+CloudFront or similar) once verified; fix the open-redirect gap before any non-DEV traffic.

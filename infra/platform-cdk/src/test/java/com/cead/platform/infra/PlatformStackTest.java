@@ -44,14 +44,15 @@ class PlatformStackTest {
     }
 
     @Test
-    void createsTwentyFiveLambdaFunctions() {
+    void createsTwentySixLambdaFunctions() {
         Template template = synthesize();
         // register, login, refresh, logout, authorizer (F002) + mailchimp export, import (F003) +
         // 7 gmail functions (F004): accounts, messages, message-by-id, search, connect,
         // disconnect, oauth-callback + 4 lusha functions (F005): usage, search, reveal-quote,
-        // reveal + 3 Stage 4 functions: create-setup-session, setup-page, complete-setup + 4
-        // Block C functions: checkout, manage-products, portal, webhook.
-        template.resourceCountIs("AWS::Lambda::Function", 25);
+        // reveal + 3 Stage 4 functions: create-setup-session, setup-page, complete-setup + 5
+        // Block C functions: checkout, manage-products, portal, webhook, get-subscription-status
+        // (the last one added for Web V1's "view current plan" screen).
+        template.resourceCountIs("AWS::Lambda::Function", 26);
     }
 
     @Test
@@ -94,9 +95,10 @@ class PlatformStackTest {
         // deliberately excluded, see eightRoutesRemainPublic. Lusha: usage (GET), search (POST),
         // reveal/quote (POST), reveal (POST) (F005) - all four protected, none public. Stage 4:
         // POST /integrations/{provider}/setup (protected - mints a link); its {token} sub-resource
-        // is deliberately public, see eightRoutesRemainPublic. Block C: checkout, products, portal
-        // (protected); webhook is deliberately public, see eightRoutesRemainPublic.
-        assertThat(customAuthMethods).hasSize(16);
+        // is deliberately public, see eightRoutesRemainPublic. Block C: checkout, products, portal,
+        // subscription (GET, Web V1) - all four protected; webhook is deliberately public, see
+        // eightRoutesRemainPublic.
+        assertThat(customAuthMethods).hasSize(17);
     }
 
     @Test
@@ -108,13 +110,6 @@ class PlatformStackTest {
         template.resourceCountIs("AWS::SecretsManager::Secret", 4);
     }
 
-    /**
-     * Least-privilege check: {@code grantReadWriteData}/{@code grantRead} always emit
-     * resource-scoped ARNs, never a bare {@code "*"} - this asserts that guarantee holds for the
-     * actual synthesized template rather than trusting it by construction alone. The Mailchimp
-     * Lambdas' pattern-scoped secret ARN ({@code .../secret:aloapp/users/*}) is a real ARN prefix,
-     * not the bare wildcard this check forbids.
-     */
     /**
      * Real bug found during Block C's live E2E run: {@code STRIPE_WEBHOOK_SIGNING_SECRET_REF} was
      * in the shared {@code billingEnv} map handed to all 4 billing Lambdas, but only
@@ -147,6 +142,40 @@ class PlatformStackTest {
         }
     }
 
+    /**
+     * Same bug class, caught a second time during Web V1's first live E2E run:
+     * {@code GetSubscriptionStatusFunction} initially reused the shared {@code billingEnv} map too
+     * (for {@code SUBSCRIPTIONS_TABLE_NAME}/{@code ENTITLEMENTS_TABLE_NAME}), which also carries
+     * {@code STRIPE_API_KEY_SECRET_REF} - but this handler never touches
+     * {@code StripeGateway}/Stripe at all and has no matching IAM grant, so it crashed at cold
+     * start the same way. Fixed by giving it its own minimal env map instead of reusing
+     * {@code billingEnv} wholesale.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void getSubscriptionStatusFunctionGetsNoStripeSecretRefEnvVars() {
+        Template template = synthesize();
+        Map<String, Map<String, Object>> functions = template.findResources("AWS::Lambda::Function", Map.of());
+
+        for (Map<String, Object> function : functions.values()) {
+            var properties = (Map<String, Object>) function.get("Properties");
+            String handler = String.valueOf(properties.get("Handler"));
+            if (!handler.contains("GetSubscriptionStatusLambdaHandler")) continue;
+
+            var environment = (Map<String, Object>) properties.get("Environment");
+            var variables = (Map<String, Object>) environment.get("Variables");
+            assertThat(variables.keySet()).doesNotContain("STRIPE_API_KEY_SECRET_REF", "STRIPE_WEBHOOK_SIGNING_SECRET_REF");
+            assertThat(variables.keySet()).contains("SUBSCRIPTIONS_TABLE_NAME", "ENTITLEMENTS_TABLE_NAME");
+        }
+    }
+
+    /**
+     * Least-privilege check: {@code grantReadWriteData}/{@code grantRead} always emit
+     * resource-scoped ARNs, never a bare {@code "*"} - this asserts that guarantee holds for the
+     * actual synthesized template rather than trusting it by construction alone. The Mailchimp
+     * Lambdas' pattern-scoped secret ARN ({@code .../secret:aloapp/users/*}) is a real ARN prefix,
+     * not the bare wildcard this check forbids.
+     */
     @Test
     @SuppressWarnings("unchecked")
     void noIamPolicyStatementUsesABareWildcardResource() {

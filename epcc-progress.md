@@ -2096,3 +2096,86 @@ STAGE_4_STATUS = COMPLETE / FROZEN
 
 ### Next Session
 `NEXT_STAGE = WEB_V1` - not started, per explicit instruction to stop here.
+
+---
+
+## Session 14: Web V1 (minimal) - backend endpoint + frontend app - WEB_V1_STATUS = IN_PROGRESS (2026-09-15)
+
+### Summary
+User asked to continue with Web V1. No scope existed anywhere for this (not in `EPCC_PLAN.md`, not
+in the Downloads handoff doc) - surfaced explicitly and closed before any code: **minimal** scope
+(auth + billing only, no per-product functional UI), reuse `web/knowledge-web-app`'s stack/
+conventions as a new separate app.
+
+### Backend gap found and closed
+No existing route could answer "what's my current plan" - added `GET /billing/subscription`
+(`GetSubscriptionStatusUseCase` + `GetSubscriptionStatusLambdaHandler`, read-only, protected, no
+entitlement check by design - confirmed with the user before implementing, since it touches
+already-frozen Block C infrastructure). Deployed to DEV after a clean `cdk diff` review (new
+Lambda + IAM scoped to exactly Subscriptions/Entitlements table reads, one new route, routine
+`Code.S3Key`/deployment-snapshot changes on the shared-jar Lambdas, zero impact elsewhere).
+
+### Real bug - same class as Block C's, caught a second time
+Live E2E immediately after deploy: `GET /billing/subscription` returned `403` then `502` on
+different attempts. CloudWatch showed the real cause: `AccessDenied` on
+`secretsmanager:GetSecretValue` for `aloapp/platform/stripe-api-key` - `GetSubscriptionStatusFunction`
+had reused the shared `billingEnv` map (for its two table-name env vars), which also carries
+`STRIPE_API_KEY_SECRET_REF`; `PlatformDependencies` eagerly resolves every secret ref it's given
+regardless of which handler needs it, and this function never touches Stripe at all so it was never
+granted the matching IAM read. Identical failure pattern to the webhook-secret-ref bug fixed earlier
+this same day in Block C - not caught by design/code review before this deploy because the earlier
+fix's mental model was "scope the webhook secret specifically," not "audit every key a shared env
+map carries before reusing it for a new function." Fixed by giving the function its own minimal env
+map (`SUBSCRIPTIONS_TABLE_NAME`/`ENTITLEMENTS_TABLE_NAME` only) instead of reusing `billingEnv`.
+Regression test added (`PlatformStackTest.getSubscriptionStatusFunctionGetsNoStripeSecretRefEnvVars`)
+asserting no Stripe secret ref ever reaches this function, and asserting the two table-name env vars
+it does need are present. Redeployed (diff was a pure env-var-removal, zero IAM/resource change);
+live-verified: `200` with the exact expected shape for a fresh user (`status: "NONE"`, `products: []`,
+`currentPeriodEnd: null`, all four entitlements `INACTIVE`), `401` without a Bearer token.
+
+### Frontend
+`web/aloapp-web` (new app, `web/knowledge-web-app` untouched): `LoginForm`, `RegisterForm`,
+`Dashboard` (current plan/entitlements, subscribe to a product or the full bundle via Stripe
+Checkout, add/remove an individual product or leave the bundle via `POST /billing/products`,
+"Gestionar facturación" via the Stripe Customer Portal, a one-time banner reading Stripe's
+`?checkout=success|cancelled` redirect query param). `useAuth` hook: `localStorage`-persisted JWT
+session, `getValidAccessToken()` transparently refreshes an expired access token before use (or
+clears the session and returns null if the refresh token itself is no longer valid). `ApiClient.ts`:
+typed `fetch` wrapper (`ApiError` carrying `status`/`code`/`message`), every request/response field
+name verified against the real backend DTOs read directly from source (`RegisterRequest`,
+`LoginRequest`, `TokenResponse`, `CheckoutSessionRequest`, `PortalSessionRequest`,
+`ManageProductRequest`, the new `SubscriptionStatusResponse`), not assumed.
+
+This sandbox's npm 9.2.0 hit a real arborist bug (`Cannot read properties of null (reading
+'edgesOut')`) resolving vitest 4.1.11's peer-dependency graph - worked around with
+`--legacy-peer-deps` (documented in `web/aloapp-web/README.md`); that flag then required adding
+`@testing-library/dom` explicitly (normally an implicit peer-resolved install) since
+`--legacy-peer-deps` skips auto-installing peer deps.
+
+**Build/test results**: `tsc -b && vite build` - clean, zero type errors. `vitest run` - 7/7 passing
+across `ApiClient.test.ts` (success path, backend-error path with real `code`/`message` mapping,
+network-failure path) and `useAuth.test.ts` (login persists tokens to `localStorage`, logout clears
+them, an expired access token is transparently refreshed before use, a failed refresh clears the
+session and returns null). Dev server (`npm run dev`, port 5174 - `knowledge-web-app` already uses
+5173) verified via `curl` to serve the real `index.html`/`main.tsx` correctly.
+
+**Not done this session, explicitly**: no browser automation tool was available, so the app was
+never visually/interactively verified in a real browser - the user was asked to run `npm run dev`
+themselves for that check. Not deployed anywhere yet (no S3+CloudFront or other static host set
+up). `CreatePortalSessionLambdaHandler`'s already-documented open-redirect gap
+(`returnUrl`/`successUrl`/`cancelUrl` are client-supplied with no origin allowlist) was deliberately
+left unfixed, to keep this pass's scope to exactly what was asked - tracked as a release-hardening
+item.
+
+```
+WEB_V1_BACKEND_ENDPOINT = DEPLOYED / LIVE-VERIFIED
+WEB_V1_FRONTEND_BUILD = PASS
+WEB_V1_FRONTEND_TESTS = PASS (7/7)
+WEB_V1_FRONTEND_VISUAL_VERIFICATION = NOT DONE
+WEB_V1_FRONTEND_DEPLOYED = NO
+WEB_V1_STATUS = IN_PROGRESS
+```
+
+### Next Session
+User to visually verify `web/aloapp-web` (`npm run dev`); decide on/execute a deployment target for
+it; address the `returnUrl`/`successUrl`/`cancelUrl` open-redirect gap before any non-DEV traffic.
