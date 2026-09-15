@@ -19,10 +19,13 @@ import org.springframework.context.ApplicationContext;
  * platformClock} bean (needed for entitlement/usage/audit) at once. An unqualified {@code Clock}
  * consumer either throws this exception outright (the Lambda handlers' own direct {@code
  * getBean(Clock.class)} calls) or silently resolves to the wrong bean via Spring's by-name
- * tiebreak on a same-named parameter (found in lusha-service:
- * {@link com.cead.platform.infrastructure.usage.CalendarMonthUsagePeriodProvider} computed
- * usage-period boundaries in the JVM's default zone instead of UTC - the same class, shared from
- * common-platform, is used here too).
+ * tiebreak on a same-named parameter (found in lusha-service: the now-superseded
+ * {@code CalendarMonthUsagePeriodProvider} computed usage-period boundaries in the JVM's default
+ * zone instead of UTC - the same class, shared from common-platform, was used here too. Its
+ * replacement, {@link com.cead.platform.infrastructure.usage.StripeSubscriptionUsagePeriodProvider},
+ * has no Clock dependency at all - it derives the period from the Subscription's own stored,
+ * already-UTC {@code currentPeriodEnd} - so the Clock-ambiguity risk this class guards against no
+ * longer applies to it specifically, only to the other consumers still tested below).
  *
  * <p>Uses the real {@link MailchimpLambdaContext#get()} bootstrap - not a reimplementation - and
  * inspects which actual {@code Clock} instance each real consumer received via reflection, not
@@ -39,19 +42,14 @@ class LambdaClockResolutionTest {
     }
 
     @Test
-    void usagePeriodProviderResolvesToThePlatformUtcClockNotTheLocalOne() throws Exception {
+    void usagePeriodProviderResolvesWithoutError() {
+        // StripeSubscriptionUsagePeriodProvider has no Clock dependency at all (it derives the
+        // period from the Subscription's own stored, already-UTC currentPeriodEnd) - the Clock-
+        // ambiguity risk this test class guards against doesn't apply to it. This just proves the
+        // bean resolves cleanly (SubscriptionRepository is satisfiable) as part of the same real
+        // bootstrap the other tests here exercise.
         ApplicationContext ctx = MailchimpLambdaContext.get();
-        Clock clockBean = ctx.getBean("clock", Clock.class);
-        Clock platformClockBean = ctx.getBean("platformClock", Clock.class);
-        assertThat(clockBean.getZone()).as("sanity: the two beans really are distinct clocks").isNotEqualTo(platformClockBean.getZone());
-
-        UsagePeriodProvider usagePeriodProvider = ctx.getBean(UsagePeriodProvider.class);
-        Clock injected = injectedClock(usagePeriodProvider);
-
-        assertThat(injected)
-                .as("usage-period boundaries must be computed in UTC, not the host's default zone")
-                .isSameAs(platformClockBean)
-                .isNotSameAs(clockBean);
+        assertDoesNotThrow(() -> ctx.getBean(UsagePeriodProvider.class));
     }
 
     @Test

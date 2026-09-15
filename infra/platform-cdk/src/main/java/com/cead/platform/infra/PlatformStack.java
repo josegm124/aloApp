@@ -326,6 +326,11 @@ public class PlatformStack extends Stack {
         mailchimpEnv.put("APP_PLATFORM_AWS_CATALOG_ENTITLEMENTS_TABLE_NAME", entitlementsTable.getTableName());
         mailchimpEnv.put("APP_PLATFORM_AWS_CATALOG_USAGE_TABLE_NAME", usageTable.getTableName());
         mailchimpEnv.put("APP_PLATFORM_AWS_CATALOG_AUDIT_TABLE_NAME", auditTable.getTableName());
+        // Real billing-cycle usage period (replaces the calendar-month placeholder, closing an
+        // F004A-tracked gap): StripeSubscriptionUsagePeriodProvider needs the Subscriptions table.
+        // Plain env var, not an APP_PLATFORM_AWS_CATALOG_* property - matches how
+        // PlatformDependencies (Block C) already reads this exact name directly.
+        mailchimpEnv.put("SUBSCRIPTIONS_TABLE_NAME", subscriptionsTable.getTableName());
         // Stage 2 (2026-09-14): the usage-policy decision closed in EPCC_PLAN.md §11
         // (MAILCHIMP_MONTHLY_REQUEST_LIMIT=500) is now materialized here as IaC, replacing the
         // prior manual post-deploy configuration step - not a new decision, just no longer deferred.
@@ -350,6 +355,10 @@ public class PlatformStack extends Stack {
             integrationsTable.grantReadData(fn);
             entitlementsTable.grantReadData(fn);
             usageTable.grantReadWriteData(fn); // increments its own counter
+            // Real billing-cycle usage period (replaces the calendar-month placeholder):
+            // StripeSubscriptionUsagePeriodProvider reads the caller's Subscription for its
+            // currentPeriodEnd. Read-only - this Lambda never writes a Subscription.
+            subscriptionsTable.grantReadData(fn);
             auditTable.grantWriteData(fn); // write-only: these Lambdas never read their own audit trail back
             fn.addToRolePolicy(readUserSecrets);
         }
@@ -362,6 +371,7 @@ public class PlatformStack extends Stack {
         gmailEnv.put("APP_PLATFORM_AWS_CATALOG_ENTITLEMENTS_TABLE_NAME", entitlementsTable.getTableName());
         gmailEnv.put("APP_PLATFORM_AWS_CATALOG_USAGE_TABLE_NAME", usageTable.getTableName());
         gmailEnv.put("APP_PLATFORM_AWS_CATALOG_AUDIT_TABLE_NAME", auditTable.getTableName());
+        gmailEnv.put("SUBSCRIPTIONS_TABLE_NAME", subscriptionsTable.getTableName());
         gmailEnv.put("APP_GMAIL_AWS_OAUTH_STATE_TABLE_NAME", gmailOAuthStateTable.getTableName());
         gmailEnv.put("APP_GMAIL_AWS_GOOGLE_OAUTH_CLIENT_SECRET_REF", googleOAuthClientSecret.getSecretName());
         // Built from restApiId + a fixed stage name rather than api.urlForPath()/api.url: those
@@ -410,6 +420,7 @@ public class PlatformStack extends Stack {
             integrationsTable.grantReadData(fn);
             entitlementsTable.grantReadData(fn);
             usageTable.grantReadWriteData(fn); // increments its own counter
+            subscriptionsTable.grantReadData(fn); // real billing-cycle usage period, read-only
             auditTable.grantWriteData(fn);
             fn.addToRolePolicy(readUserSecrets); // retrieve the current tokens
             fn.addToRolePolicy(writeUserGmailSecrets); // persist a refreshed access token
@@ -501,6 +512,7 @@ public class PlatformStack extends Stack {
         lushaEnv.put("APP_PLATFORM_AWS_CATALOG_ENTITLEMENTS_TABLE_NAME", entitlementsTable.getTableName());
         lushaEnv.put("APP_PLATFORM_AWS_CATALOG_USAGE_TABLE_NAME", usageTable.getTableName());
         lushaEnv.put("APP_PLATFORM_AWS_CATALOG_AUDIT_TABLE_NAME", auditTable.getTableName());
+        lushaEnv.put("SUBSCRIPTIONS_TABLE_NAME", subscriptionsTable.getTableName());
         // Stage 2 (2026-09-14): closed usage-policy decision (LUSHA_MONTHLY_REQUEST_LIMIT=1000),
         // same as Mailchimp's/Gmail's above - materialized as IaC, not a new decision.
         lushaEnv.put("LUSHA_MONTHLY_REQUEST_LIMIT", "1000");
@@ -523,6 +535,7 @@ public class PlatformStack extends Stack {
         // deliberately non-metered account-management/preview checks - see the handlers' javadoc).
         for (Function fn : new Function[] {lushaSearchFn, lushaRevealFn}) {
             usageTable.grantReadWriteData(fn);
+            subscriptionsTable.grantReadData(fn); // real billing-cycle usage period, read-only
         }
 
         Resource lusha = api.getRoot().addResource("lusha");
