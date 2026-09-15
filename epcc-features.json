@@ -757,6 +757,7 @@
       "User to run `npm run dev` and visually verify the app themselves",
       "Deploy aloapp-web somewhere (S3+CloudFront or similar) once verified",
       "Fix the returnUrl/successUrl/cancelUrl open-redirect gap before any non-DEV traffic"
-    ]
+    ],
+    "corsFix": "Real bug found via the user's first actual browser use: API Gateway had zero CORS configuration (invisible until now - every prior caller was curl or an MCP stdio adapter, neither triggers browser CORS). Fixed with defaultCorsPreflightOptions on the RestApi (ALL_ORIGINS, acceptable at this DEV stage) plus Access-Control-Allow-Origin on every actual Lambda response in LambdaResponses. Deployed and live-verified with real Origin-header curl calls matching what a browser sends. See epcc-progress.md Session 15."
   }
 }

@@ -61,11 +61,47 @@ class PlatformStackTest {
         // The 4 auth routes (F002) + gmail/oauth/callback, deliberately public (F004 §6) + the
         // Stage 4 setup-page GET/POST (deliberately public too - see
         // IntegrationSetupPageLambdaHandler's javadoc) + Block C's /billing/webhook (deliberately
-        // public too - see StripeWebhookLambdaHandler's javadoc).
+        // public too - see StripeWebhookLambdaHandler's javadoc). Excludes the CORS preflight
+        // OPTIONS method defaultCorsPreflightOptions adds to every resource (Web V1) - those are
+        // also AuthorizationType NONE (a preflight request never carries auth) but aren't a
+        // "business route is public" declaration, see corsPreflightExistsOnEveryResource below.
         var noneMethods =
                 template.findResources(
-                        "AWS::ApiGateway::Method", Map.of("Properties", Map.of("AuthorizationType", "NONE")));
+                        "AWS::ApiGateway::Method",
+                        Map.of(
+                                "Properties",
+                                Map.of("AuthorizationType", "NONE", "HttpMethod", Match.not(Match.exact("OPTIONS")))));
         assertThat(noneMethods).hasSize(8);
+    }
+
+    /**
+     * Web V1's aloapp-web is the first real browser client this API has ever had - CORS was
+     * entirely absent until this, invisible because every earlier caller (curl, MCP adapters over
+     * stdio) never triggers browser CORS enforcement. Every fetch() from the browser failed with a
+     * generic, undiagnosable network error until this was added.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void corsPreflightAllowsTheAuthorizationHeaderFromAnyOrigin() {
+        Template template = synthesize();
+        var corsOptionsMethods =
+                template.findResources(
+                        "AWS::ApiGateway::Method",
+                        Map.of("Properties", Map.of("AuthorizationType", "NONE", "HttpMethod", "OPTIONS")));
+        // defaultCorsPreflightOptions adds one to every Resource node in the tree (including
+        // intermediate path segments with no method of their own, e.g. /billing, /gmail) - not
+        // just leaf resources with a real method, so this is intentionally just "at least one,
+        // with the right headers" rather than trying to match an exact resource-tree count.
+        assertThat(corsOptionsMethods).isNotEmpty();
+
+        var method = corsOptionsMethods.values().iterator().next();
+        var properties = (Map<String, Object>) method.get("Properties");
+        var integration = (Map<String, Object>) properties.get("Integration");
+        var integrationResponse = ((List<Map<String, Object>>) integration.get("IntegrationResponses")).get(0);
+        var responseParameters = (Map<String, String>) integrationResponse.get("ResponseParameters");
+        assertThat(responseParameters.get("method.response.header.Access-Control-Allow-Origin")).isEqualTo("'*'");
+        assertThat(responseParameters.get("method.response.header.Access-Control-Allow-Headers"))
+                .contains("Authorization");
     }
 
     /**

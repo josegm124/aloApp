@@ -2179,3 +2179,63 @@ WEB_V1_STATUS = IN_PROGRESS
 ### Next Session
 User to visually verify `web/aloapp-web` (`npm run dev`); decide on/execute a deployment target for
 it; address the `returnUrl`/`successUrl`/`cancelUrl` open-redirect gap before any non-DEV traffic.
+
+---
+
+## Session 15: real bug - CORS entirely missing, found via first real browser use (2026-09-15)
+
+### Summary
+User opened `aloapp-web`, tried to register, got "No se pudo conectar con el servidor" (the
+frontend's generic network-failure message). Root cause: **the API Gateway had zero CORS
+configuration** - every prior caller of this API (curl throughout this whole project, MCP
+adapters over stdio) never triggers browser CORS enforcement, so this gap was invisible until
+`aloapp-web` became the first real browser client. The browser's `fetch()` blocks the response
+before the caller ever sees an HTTP status or body, which is exactly why the frontend could only
+report a generic network error with no further detail.
+
+### Fix
+Two parts, since API Gateway CORS preflight (`OPTIONS`) and the actual response's
+`Access-Control-Allow-Origin` header are independent and both required:
+1. `RestApi.Builder.defaultCorsPreflightOptions(...)` on `PlatformApi` (`ALL_ORIGINS`,
+   `ALL_METHODS`, `Content-Type`+`Authorization` allowed headers) - adds a MOCK-integration
+   `OPTIONS` method to every resource node in the tree (35 of them, including intermediate path
+   segments with no method of their own, e.g. `/billing`, `/gmail` - not just leaf routes).
+   `ALL_ORIGINS` is an accepted, deliberate choice for this DEV/no-real-traffic stage: CORS is a
+   browser-side response-reading restriction, not an auth boundary (the JWT Authorizer is what
+   actually protects these routes) - revisit alongside the already-documented
+   `returnUrl`/`successUrl`/`cancelUrl` origin-allowlist hardening before any non-DEV traffic.
+2. `LambdaResponses`'s `json()`/`html()`/`noContent()` helpers (used by every auth/billing/setup
+   Lambda handler) now include `Access-Control-Allow-Origin: *` - a preflight passing alone doesn't
+   put CORS headers on the actual `GET`/`POST`/etc. response, which comes straight from the
+   Lambda's own returned headers.
+
+### CDK test regression
+`eightRoutesRemainPublic` broke (8 -> 43 `AuthorizationType: NONE` methods) since CORS preflight
+`OPTIONS` methods are also `NONE` (a preflight request never carries auth) but aren't a
+"business route is public" declaration - fixed by excluding `HttpMethod: OPTIONS` from that
+query. Added `corsPreflightAllowsTheAuthorizationHeaderFromAnyOrigin` asserting at least one CORS
+preflight method exists with the correct `Access-Control-Allow-Origin`/`-Headers` values.
+
+### Verification
+Deployed to DEV (diff was 35 new MOCK-integration `OPTIONS` methods + the routine deployment-
+snapshot/`Code.S3Key` changes - zero IAM impact, since `MOCK` integrations never invoke a Lambda).
+Live-verified with real `curl` calls carrying an `Origin` header exactly like a browser would:
+`OPTIONS /api/v1/auth/register` -> `204` with `Access-Control-Allow-Origin: *`,
+`-Methods: OPTIONS,GET,PUT,POST,DELETE,PATCH,HEAD`, `-Headers: Content-Type,Authorization`; the
+real `POST /api/v1/auth/register` -> `201` with `Access-Control-Allow-Origin: *` present. (The
+very first live check immediately post-deploy returned a transient `403
+MissingAuthenticationTokenException` on the edge-optimized endpoint - normal CloudFront/API
+Gateway edge propagation delay, not a real failure; it resolved within roughly a minute and was
+re-verified clean.)
+
+```
+CORS_PREFLIGHT = PASS
+CORS_ACTUAL_RESPONSE_HEADER = PASS
+WEB_V1_BACKEND_ENDPOINT = DEPLOYED / LIVE-VERIFIED (still true, CORS was additive)
+```
+
+### Next Session
+User to retry registering in `aloapp-web` - should now work end to end. Same remaining items as
+Session 14 (visual verification already partially done by the user finding this bug; frontend
+deployment target; open-redirect hardening; the reactivation-after-cancellation gap flagged
+earlier).

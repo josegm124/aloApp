@@ -21,6 +21,14 @@ final class LambdaResponses {
 
     private LambdaResponses() {}
 
+    // Web V1's aloapp-web is the first real browser client this API has ever had - every earlier
+    // caller (curl, MCP adapters) never triggered browser CORS enforcement, so this was invisible
+    // until now. "*" is fine at this DEV/no-real-traffic stage (CORS is a browser-side read
+    // restriction, not an auth boundary - the JWT Authorizer is what actually protects these
+    // routes); revisit alongside the returnUrl/successUrl/cancelUrl origin-allowlist hardening
+    // noted elsewhere before any non-DEV traffic.
+    private static final Map<String, String> CORS_HEADERS = Map.of("Access-Control-Allow-Origin", "*");
+
     static APIGatewayProxyResponseEvent ok(Object body) {
         return json(200, body);
     }
@@ -30,14 +38,14 @@ final class LambdaResponses {
     }
 
     static APIGatewayProxyResponseEvent noContent() {
-        return new APIGatewayProxyResponseEvent().withStatusCode(204);
+        return new APIGatewayProxyResponseEvent().withStatusCode(204).withHeaders(CORS_HEADERS);
     }
 
     /** The Stage 4 setup page is rendered HTML for a real browser, not the JSON envelope every other route uses. */
     static APIGatewayProxyResponseEvent html(int status, String body) {
         return new APIGatewayProxyResponseEvent()
                 .withStatusCode(status)
-                .withHeaders(Map.of("Content-Type", "text/html; charset=utf-8"))
+                .withHeaders(Map.of("Content-Type", "text/html; charset=utf-8", "Access-Control-Allow-Origin", "*"))
                 .withBody(body);
     }
 
@@ -92,7 +100,7 @@ final class LambdaResponses {
         try {
             return new APIGatewayProxyResponseEvent()
                     .withStatusCode(status)
-                    .withHeaders(Map.of("Content-Type", "application/json"))
+                    .withHeaders(Map.of("Content-Type", "application/json", "Access-Control-Allow-Origin", "*"))
                     .withBody(LambdaJson.MAPPER.writeValueAsString(body));
         } catch (Exception e) {
             throw new IllegalStateException("Failed to serialize Lambda response", e);

@@ -8,6 +8,8 @@ import software.amazon.awscdk.RemovalPolicy;
 import software.amazon.awscdk.Stack;
 import software.amazon.awscdk.StackProps;
 import software.amazon.awscdk.services.apigateway.AuthorizationType;
+import software.amazon.awscdk.services.apigateway.Cors;
+import software.amazon.awscdk.services.apigateway.CorsOptions;
 import software.amazon.awscdk.services.apigateway.LambdaIntegration;
 import software.amazon.awscdk.services.apigateway.MethodOptions;
 import software.amazon.awscdk.services.apigateway.Resource;
@@ -145,7 +147,24 @@ public class PlatformStack extends Stack {
             jwtSigningKeySecret.grantRead(fn);
         }
 
-        RestApi api = RestApi.Builder.create(this, "PlatformApi").restApiName("aloapp-platform-api").build();
+        // Web V1's aloapp-web is the first real browser client this API has ever had - every
+        // earlier caller (curl, MCP adapters over stdio) never triggered browser CORS enforcement,
+        // so its absence was invisible until a real browser hit it and every fetch() failed with a
+        // generic network error (no console detail, since that's how CORS failures surface).
+        // ALL_ORIGINS is fine at this DEV/no-real-traffic stage - CORS is a browser-side response-
+        // reading restriction, not an auth boundary (the JWT Authorizer is what actually protects
+        // these routes) - revisit alongside the returnUrl/successUrl/cancelUrl origin-allowlist
+        // hardening already noted elsewhere before any non-DEV traffic.
+        RestApi api =
+                RestApi.Builder.create(this, "PlatformApi")
+                        .restApiName("aloapp-platform-api")
+                        .defaultCorsPreflightOptions(
+                                CorsOptions.builder()
+                                        .allowOrigins(Cors.ALL_ORIGINS)
+                                        .allowMethods(Cors.ALL_METHODS)
+                                        .allowHeaders(List.of("Content-Type", "Authorization"))
+                                        .build())
+                        .build();
 
         // The four auth routes stay public - no authorizer configured, unchanged from F002.
         Resource auth = api.getRoot().addResource("api").addResource("v1").addResource("auth");
