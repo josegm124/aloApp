@@ -19,11 +19,12 @@
 //
 // This adapter never talks to Lusha or the lusha-mcp process. The old single-call
 // "search Lusha and add to Mailchimp" flow is now two MCP calls across two servers:
-// lusha-mcp's lusha_search_prospects writes a file, and this server's import_contacts_from_file
-// reads it. See that tool's description for how an LLM should chain them. (The production/saas
-// path for this specific handoff still needs the S3 redesign, deferred to the Lusha phase - see
-// F003 §11; import_contacts_from_file's saas-mode filePath only resolves against a Lambda's own
-// ephemeral /tmp today.)
+// - local mode: lusha-mcp's lusha_search_prospects writes a file, and this server's
+//   import_contacts_from_file reads it (both share one machine's filesystem).
+// - saas mode: lusha-mcp's export_prospects uploads to a temporary S3 object instead (its own
+//   Lambda's /tmp is invisible to this one), and import_contacts_from_file accepts that object's
+//   s3Bucket/s3Key in place of filePath (D5 - closed; was deferred as F003 §11).
+// See import_contacts_from_file's description for how an LLM should chain either pair.
 //
 // Long-running exports (all-campaigns) run as background jobs tracked in an in-memory Map,
 // because a single synchronous MCP tool call covering a multi-minute HTTP request risks
@@ -338,21 +339,26 @@ export function createServer({ mode, localApiBaseUrl, jarPath, javaBin, saasClie
 
   server.tool(
     "import_contacts_from_file",
-    "Loads a prospect .xlsx file that was already downloaded — typically by lusha-mcp's " +
-      "lusha_search_prospects tool in this same session, or by an earlier session, or by a direct " +
-      "call to lusha-service's POST /api/v1/lusha/prospects/export — into a Mailchimp audience, " +
-      "creating that audience and an empty draft campaign if they don't already exist under the " +
-      "given names. Free: this never contacts another provider, so it spends no credits and needs " +
-      "no confirmSpend — the file was already paid for (if anything) when it was created.\n\n" +
+    "Loads prospects already searched by lusha-mcp into a Mailchimp audience, creating that " +
+      "audience and an empty draft campaign if they don't already exist under the given names. " +
+      "Free: this never contacts another provider, so it spends no credits and needs no " +
+      "confirmSpend — the search was already paid for (if anything) when it ran.\n\n" +
       "THIS IS HALF OF THE OLD 'SEARCH AND IMPORT IN ONE CALL' FLOW: to reproduce it, first call " +
-      "lusha-mcp's lusha_search_prospects, then pass its result's file.filePath here.\n\n" +
-      "WHEN TO USE: the user already has a prospect export file (they named a file, or you already " +
-      "ran lusha_search_prospects earlier in this conversation and have its file.filePath) and " +
-      "wants it turned into a Mailchimp audience and campaign — \"load that Lusha file into a new " +
-      "audience called X\", \"take the CISO export we just made and get it into Mailchimp\".\n\n" +
+      "lusha-mcp's search+export tool, then pass its result here:\n" +
+      "  - Local mode (this same machine): lusha-mcp's lusha_search_prospects writes an .xlsx file " +
+      "— pass its result's file.filePath as filePath.\n" +
+      "  - SaaS mode (aloApp production): lusha-mcp's export_prospects uploads to a temporary S3 " +
+      "object — pass its result's bucket and key as s3Bucket/s3Key instead. That object is deleted " +
+      "as soon as this call reads it (or automatically within 24 hours regardless); never call " +
+      "import_contacts_from_file twice with the same s3Key expecting it to still be there.\n\n" +
+      "WHEN TO USE: the user already has prospects from an earlier lusha-mcp search/export call in " +
+      "this session (or a prior one, if they still have the filePath) and wants them turned into a " +
+      "Mailchimp audience and campaign — \"load those prospects into a new audience called X\", " +
+      "\"take the CISO export we just made and get it into Mailchimp\".\n\n" +
       "WHEN NOT TO USE: the user wants a fresh prospect search — that is lusha-mcp's job, not this " +
-      "one. Do not call this tool speculatively to check whether a file exists; if you don't already " +
-      "have a filePath from this session, ask the user for one or run a search first.\n\n" +
+      "one. Do not call this tool speculatively to check whether a file/object exists; if you " +
+      "don't already have a filePath or bucket/key from this session, ask the user or run a " +
+      "search/export first.\n\n" +
       "AUDIENCE: audienceName is matched case-insensitively against existing Mailchimp audiences — " +
       "an exact match is reused as-is (audienceCreated: false in the response); no match creates a " +
       "brand-new one (audienceCreated: true). Creating a new audience requires the backend's " +
@@ -368,11 +374,21 @@ export function createServer({ mode, localApiBaseUrl, jarPath, javaBin, saasClie
     {
       filePath: z
         .string()
+        .optional()
         .describe(
-          "Absolute path to the .xlsx file — typically the file.filePath from a prior " +
-            "lusha_search_prospects result. Must be under ~/Downloads/prospect-automation/lusha/ " +
-            "on this machine; a path anywhere else is refused.",
+          "LOCAL MODE ONLY. Absolute path to the .xlsx file — typically the file.filePath from a " +
+            "prior lusha_search_prospects result. Must be under " +
+            "~/Downloads/prospect-automation/lusha/ on this machine; a path anywhere else is " +
+            "refused. Mutually exclusive with s3Bucket/s3Key.",
         ),
+      s3Bucket: z
+        .string()
+        .optional()
+        .describe("SAAS MODE ONLY. The bucket from a prior export_prospects result. Must be paired with s3Key."),
+      s3Key: z
+        .string()
+        .optional()
+        .describe("SAAS MODE ONLY. The key from a prior export_prospects result. Must be paired with s3Bucket."),
       audienceName: z
         .string()
         .describe(
@@ -394,6 +410,14 @@ export function createServer({ mode, localApiBaseUrl, jarPath, javaBin, saasClie
       tags: z.array(z.string()).optional().describe("Mailchimp tags applied to every imported contact, e.g. [\"lusha-import\"]."),
     },
     async (args) => {
+      const hasFilePath = !!args.filePath;
+      const hasS3Ref = !!args.s3Bucket && !!args.s3Key;
+      if (hasFilePath === hasS3Ref) {
+        return toolError({
+          message:
+            "Pass exactly one of filePath (local mode) or s3Bucket+s3Key (saas mode) - never both, never neither.",
+        });
+      }
       const path = mode === "saas" ? "/mailchimp/import" : "/api/v1/mailchimp/imports/from-file";
       return toolText(await callApi("POST", path, args, 120_000));
     },

@@ -28,6 +28,10 @@ import software.amazon.awscdk.services.lambda.Code;
 import software.amazon.awscdk.services.lambda.Function;
 import software.amazon.awscdk.services.lambda.Runtime;
 import software.amazon.awscdk.services.lambda.SnapStartConf;
+import software.amazon.awscdk.services.s3.BlockPublicAccess;
+import software.amazon.awscdk.services.s3.Bucket;
+import software.amazon.awscdk.services.s3.BucketEncryption;
+import software.amazon.awscdk.services.s3.LifecycleRule;
 import software.amazon.awscdk.services.secretsmanager.Secret;
 import software.constructs.Construct;
 
@@ -76,6 +80,7 @@ public class PlatformStack extends Stack {
         Table setupSessionsTable = setupSessionsTable();
         Table subscriptionsTable = subscriptionsTable();
         Table stripeEventsTable = stripeEventsTable();
+        Bucket lushaMailchimpHandoffBucket = lushaMailchimpHandoffBucket();
 
         // Placeholder value only - the real 256-bit base64 key must be set post-deploy via
         // `aws secretsmanager put-secret-value` (D confirmed: AWS-managed KMS key, no CMK; this
@@ -363,6 +368,13 @@ public class PlatformStack extends Stack {
             fn.addToRolePolicy(readUserSecrets);
         }
 
+        // D5: only the import Lambda ever reads/deletes a handoff object - the export Lambda
+        // (below, in the Lusha block) only ever writes one. Scoped to the lusha-exports/ prefix,
+        // the one keyPrefix EphemeralS3Handoff ever uses.
+        mailchimpImportFn.addEnvironment("LUSHA_MAILCHIMP_HANDOFF_BUCKET_NAME", lushaMailchimpHandoffBucket.getBucketName());
+        lushaMailchimpHandoffBucket.grantRead(mailchimpImportFn, "lusha-exports/*");
+        lushaMailchimpHandoffBucket.grantDelete(mailchimpImportFn, "lusha-exports/*");
+
         // F004: Gmail Lambdas. Same rule as Mailchimp's - no JWT parsing here, the Authorizer
         // already resolved userId (except the callback, deliberately unauthenticated - see below).
         Map<String, String> gmailEnv = new HashMap<>();
@@ -524,23 +536,34 @@ public class PlatformStack extends Stack {
         Function lushaSearchFn = lushaLambda("LushaSearchFunction", "LushaSearchLambdaHandler", lushaEnv, 60);
         Function lushaRevealQuoteFn = lushaLambda("LushaRevealQuoteFunction", "LushaRevealQuoteLambdaHandler", lushaEnv, 30);
         Function lushaRevealFn = lushaLambda("LushaRevealFunction", "LushaRevealLambdaHandler", lushaEnv, 60);
+        // D5: the SaaS half of the chained Lusha->Mailchimp flow - reuses the local-mode export use
+        // case unchanged, then uploads the result to lushaMailchimpHandoffBucket instead of leaving
+        // it in this Lambda's own /tmp (which MailchimpImportFunction, a different function, could
+        // never reach). Same billing shape as search - metered, spends Lusha credits.
+        Function lushaExportFn = lushaLambda("LushaExportFunction", "LushaExportLambdaHandler", lushaEnv, 60);
 
-        for (Function fn : new Function[] {lushaUsageFn, lushaSearchFn, lushaRevealQuoteFn, lushaRevealFn}) {
+        for (Function fn :
+                new Function[] {lushaUsageFn, lushaSearchFn, lushaRevealQuoteFn, lushaRevealFn, lushaExportFn}) {
             integrationsTable.grantReadData(fn);
             entitlementsTable.grantReadData(fn);
             auditTable.grantWriteData(fn);
             fn.addToRolePolicy(readUserSecrets);
         }
-        // Only the two metered business routes touch the usage counter (F005: usage/quote are
+        // Only the metered business routes touch the usage counter (F005: usage/quote are
         // deliberately non-metered account-management/preview checks - see the handlers' javadoc).
-        for (Function fn : new Function[] {lushaSearchFn, lushaRevealFn}) {
+        for (Function fn : new Function[] {lushaSearchFn, lushaRevealFn, lushaExportFn}) {
             usageTable.grantReadWriteData(fn);
             subscriptionsTable.grantReadData(fn); // real billing-cycle usage period, read-only
         }
+        // D5: only the export Lambda ever writes a handoff object - see the Mailchimp block above
+        // for the import Lambda's read+delete grant on the same prefix.
+        lushaExportFn.addEnvironment("LUSHA_MAILCHIMP_HANDOFF_BUCKET_NAME", lushaMailchimpHandoffBucket.getBucketName());
+        lushaMailchimpHandoffBucket.grantPut(lushaExportFn, "lusha-exports/*");
 
         Resource lusha = api.getRoot().addResource("lusha");
         lusha.addResource("usage").addMethod("GET", new LambdaIntegration(lushaUsageFn), protectedRoute);
         lusha.addResource("search").addMethod("POST", new LambdaIntegration(lushaSearchFn), protectedRoute);
+        lusha.addResource("export").addMethod("POST", new LambdaIntegration(lushaExportFn), protectedRoute);
         Resource lushaReveal = lusha.addResource("reveal");
         lushaReveal.addResource("quote").addMethod("POST", new LambdaIntegration(lushaRevealQuoteFn), protectedRoute);
         lushaReveal.addMethod("POST", new LambdaIntegration(lushaRevealFn), protectedRoute);
@@ -695,6 +718,25 @@ public class PlatformStack extends Stack {
                 .partitionKey(Attribute.builder().name("eventId").type(AttributeType.STRING).build())
                 .billingMode(BillingMode.PAY_PER_REQUEST)
                 .removalPolicy(RemovalPolicy.RETAIN)
+                .build();
+    }
+
+    /**
+     * D5's ephemeral Lusha-&gt;Mailchimp handoff (see {@code EphemeralS3Handoff}): the Lusha export
+     * Lambda writes here, the Mailchimp import Lambda reads and deletes - nothing else ever should.
+     * No versioning, blocked public access, and a 24-hour lifecycle expiration as a backstop in
+     * case a caller's own delete is skipped by a crash - this bucket must never become a store, per
+     * explicit instruction. {@code autoDeleteObjects}/{@code RemovalPolicy.DESTROY} because nothing
+     * here is meant to outlive the stack either.
+     */
+    private Bucket lushaMailchimpHandoffBucket() {
+        return Bucket.Builder.create(this, "LushaMailchimpHandoffBucket")
+                .blockPublicAccess(BlockPublicAccess.BLOCK_ALL)
+                .encryption(BucketEncryption.S3_MANAGED)
+                .removalPolicy(RemovalPolicy.DESTROY)
+                .autoDeleteObjects(true)
+                .lifecycleRules(
+                        List.of(LifecycleRule.builder().expiration(Duration.hours(24)).enabled(true).build()))
                 .build();
     }
 

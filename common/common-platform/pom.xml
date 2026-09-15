@@ -78,6 +78,12 @@
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>secretsmanager</artifactId>
         </dependency>
+        <!-- Lusha->Mailchimp ephemeral S3 handoff (D5): upload-process-discard only, never a
+             persistent store - see infrastructure/handoff. -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>s3</artifactId>
+        </dependency>
 
         <!-- Stage: Stripe billing (infrastructure/billing only - the StripeGateway port stays in
              application/billing, same "no AWS SDK in domain/application" isolation this module

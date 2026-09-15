@@ -664,8 +664,8 @@
   ],
   "deferred": [
     {
-      "note": "Lusha Lambda Vertical Slice (future, not yet a numbered feature) must follow F003's reference pattern AND replace the current local xlsx-file Lusha->Mailchimp handoff (~/Downloads/prospect-automation/lusha/...) with an S3 object-reference handoff (bucket/key or exportId) before the production chained flow is considered complete. See EPCC_PLAN.md D5.",
-      "planReference": "EPCC_PLAN.md#2-confirmed-architecture-decisions-this-revision"
+      "note": "RESOLVED 2026-09-15 (EPCC_PLAN.md #21). New LushaExportLambdaHandler (POST /lusha/export) uploads the local-mode xlsx export to a new ephemeral, encrypted, public-access-blocked S3 bucket (24h lifecycle expiration, RemovalPolicy.DESTROY+autoDeleteObjects); MailchimpImportLambdaHandler now accepts s3Bucket/s3Key as an alternative to filePath, downloads, imports, then deletes both the local copy and the S3 object. IAM scoped per-function to the lusha-exports/ prefix only. lusha-mcp gained export_prospects; mailchimp-mcp's import_contacts_from_file accepts the S3 reference. Verified: full Maven reactor green, platform-cdk 15/15, cdk synth/diff reviewed clean, lusha-mcp 18/18, mailchimp-mcp 13/13. Not yet deployed - pending explicit deploy authorization.",
+      "planReference": "EPCC_PLAN.md#21-d5--lushamailchimp-ephemeral-s3-handoff--implemented-2026-09-15"
     },
     {
       "note": "F003 live AWS deployment verification (task, not yet performed): deploy infra/platform-cdk's PlatformStack to a real AWS account and prove, against the actual deployed API Gateway + Lambda Authorizer, that (1) an invalid/malformed/missing access token is rejected before reaching MailchimpExportFunction/MailchimpImportFunction, (2) a valid access token's request reaches the Lambda, (3) the canonical userId set by JwtLambdaAuthorizerHandler propagates through the real Authorizer context into the handler. Today only a CDK Template-assertion (synthesis-time, structural) proof exists - see F003._liveAwsVerificationStatus and F003 subtask 14's _deviation. NOT a blocker for F004 or any other feature.",

@@ -9,6 +9,7 @@ import com.cead.platform.application.usage.UsageChecker;
 import com.cead.platform.domain.entitlement.Entitlement;
 import com.cead.platform.domain.entitlement.EntitlementStatus;
 import com.cead.platform.domain.user.UserId;
+import com.cead.platform.infrastructure.handoff.EphemeralS3Handoff;
 import com.cead.platform.support.FixedUsageLimitProvider;
 import com.cead.platform.support.FixedUsagePeriodProvider;
 import com.cead.platform.support.InMemoryAuditRepository;
@@ -53,6 +54,13 @@ class MailchimpImportLambdaHandlerTest {
     private final UsageChecker usageChecker =
             new UsageChecker(usageCounters, new FixedUsageLimitProvider(100), new FixedUsagePeriodProvider());
     private final InMemoryAuditRepository audit = new InMemoryAuditRepository();
+
+    /** Unused by the filePath-based tests below; the S3-flow test passes a fake subclass instead. */
+    private final EphemeralS3Handoff unusedHandoff = new EphemeralS3Handoff(null);
+
+    private ExportPathResolver pathResolver() {
+        return new ExportPathResolver(new ExportProperties(exportRoot.toString(), 5_000));
+    }
 
     private ImportContactsFromFileUseCase useCaseFor(StubMailchimpClient mailchimp, List<Prospect> prospectsInFile) {
         ExportProperties exportProperties = new ExportProperties(exportRoot.toString(), 5_000);
@@ -112,6 +120,8 @@ class MailchimpImportLambdaHandlerTest {
                         entitlementChecker,
                         usageChecker,
                         audit,
+                        unusedHandoff,
+                        pathResolver(),
                         clock);
 
         String body =
@@ -129,7 +139,13 @@ class MailchimpImportLambdaHandlerTest {
         UserId userId = UserId.generate();
         var handler =
                 new MailchimpImportLambdaHandler(
-                        useCaseFor(new StubMailchimpClient(), List.of()), entitlementChecker, usageChecker, audit, clock);
+                        useCaseFor(new StubMailchimpClient(), List.of()),
+                        entitlementChecker,
+                        usageChecker,
+                        audit,
+                        unusedHandoff,
+                        pathResolver(),
+                        clock);
 
         APIGatewayProxyResponseEvent response =
                 handler.handleRequest(
@@ -151,6 +167,8 @@ class MailchimpImportLambdaHandlerTest {
                         entitlementChecker,
                         usageChecker,
                         audit,
+                        unusedHandoff,
+                        pathResolver(),
                         clock);
 
         String body =
@@ -177,6 +195,8 @@ class MailchimpImportLambdaHandlerTest {
                         entitlementChecker,
                         usageChecker,
                         audit,
+                        unusedHandoff,
+                        pathResolver(),
                         clock);
 
         String body =
@@ -194,7 +214,13 @@ class MailchimpImportLambdaHandlerTest {
         entitlements.save(new Entitlement(userId, "MAILCHIMP", EntitlementStatus.ACTIVE));
         var handler =
                 new MailchimpImportLambdaHandler(
-                        useCaseFor(new StubMailchimpClient(), List.of()), entitlementChecker, usageChecker, audit, clock);
+                        useCaseFor(new StubMailchimpClient(), List.of()),
+                        entitlementChecker,
+                        usageChecker,
+                        audit,
+                        unusedHandoff,
+                        pathResolver(),
+                        clock);
 
         APIGatewayProxyResponseEvent response =
                 handler.handleRequest(
@@ -203,5 +229,76 @@ class MailchimpImportLambdaHandlerTest {
 
         assertThat(response.getStatusCode()).isNotEqualTo(200);
         assertThat(usageCounters.getUsed(userId, "MAILCHIMP", "TEST-PERIOD-1")).isZero();
+    }
+
+    /**
+     * D5's whole point: the S3 object is downloaded into this Lambda's own {@code /tmp} (under the
+     * Lusha subdirectory {@link ImportContactsFromFileUseCase} already validates against), the
+     * import runs exactly as it would with a real {@code filePath}, and the object is deleted
+     * afterward - upload-process-discard, never a store.
+     */
+    @Test
+    void s3KeyIsDownloadedImportedAndDeletedAfterward() {
+        UserId userId = UserId.generate();
+        entitlements.save(new Entitlement(userId, "MAILCHIMP", EntitlementStatus.ACTIVE));
+        List<String> deletedKeys = new java.util.ArrayList<>();
+        String workbookBytes = "not a real workbook, the reader is stubbed";
+        EphemeralS3Handoff fakeHandoff =
+                new EphemeralS3Handoff(null) {
+                    @Override
+                    public void downloadTo(String key, Path destination) {
+                        try {
+                            Files.write(destination, workbookBytes.getBytes());
+                        } catch (IOException e) {
+                            throw new java.io.UncheckedIOException(e);
+                        }
+                    }
+
+                    @Override
+                    public void delete(String key) {
+                        deletedKeys.add(key);
+                    }
+                };
+        var handler =
+                new MailchimpImportLambdaHandler(
+                        useCaseFor(new StubMailchimpClient(), List.of(prospect("a@example.com"))),
+                        entitlementChecker,
+                        usageChecker,
+                        audit,
+                        fakeHandoff,
+                        pathResolver(),
+                        clock);
+
+        String body =
+                "{\"s3Bucket\":\"aloapp-handoff\",\"s3Key\":\"lusha-exports/abc-export.xlsx\","
+                        + "\"audienceName\":\"CISO Prospects\",\"campaignName\":\"Sept outreach\"}";
+        APIGatewayProxyResponseEvent response = handler.handleRequest(eventFor(userId.value(), body), null);
+
+        assertThat(response.getStatusCode()).isEqualTo(200);
+        assertThat(response.getBody()).contains("\"success\":true");
+        assertThat(deletedKeys).containsExactly("lusha-exports/abc-export.xlsx");
+        assertThat(exportRoot.resolve("lusha").resolve("abc-export.xlsx")).doesNotExist();
+    }
+
+    @Test
+    void neitherFilePathNorS3KeyReturnsValidationError() {
+        UserId userId = UserId.generate();
+        entitlements.save(new Entitlement(userId, "MAILCHIMP", EntitlementStatus.ACTIVE));
+        var handler =
+                new MailchimpImportLambdaHandler(
+                        useCaseFor(new StubMailchimpClient(), List.of()),
+                        entitlementChecker,
+                        usageChecker,
+                        audit,
+                        unusedHandoff,
+                        pathResolver(),
+                        clock);
+
+        APIGatewayProxyResponseEvent response =
+                handler.handleRequest(
+                        eventFor(userId.value(), "{\"audienceName\":\"X\",\"campaignName\":\"Y\"}"), null);
+
+        assertThat(response.getStatusCode()).isEqualTo(400);
+        assertThat(response.getBody()).contains("VALIDATION_ERROR");
     }
 }

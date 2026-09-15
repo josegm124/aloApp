@@ -102,6 +102,56 @@ test("regression: import_contacts_from_file uses the SaaS Lambda route in saas m
   assert.equal(saasClient.calls[0].path, "/mailchimp/import");
 });
 
+test("D5: import_contacts_from_file accepts s3Bucket/s3Key in place of filePath in saas mode", async () => {
+  const saasClient = fakeSaasClient(() => ({ success: true }));
+  const { client } = await connect({ mode: "saas", saasClient });
+
+  await client.callTool({
+    name: "import_contacts_from_file",
+    arguments: { s3Bucket: "aloapp-handoff", s3Key: "lusha-exports/abc-x.xlsx", audienceName: "A", campaignName: "C" },
+  });
+
+  assert.equal(saasClient.calls[0].path, "/mailchimp/import");
+  assert.deepEqual(saasClient.calls[0].body, {
+    s3Bucket: "aloapp-handoff",
+    s3Key: "lusha-exports/abc-x.xlsx",
+    audienceName: "A",
+    campaignName: "C",
+  });
+});
+
+test("D5: import_contacts_from_file refuses neither filePath nor s3Bucket/s3Key, and never calls the saasClient", async () => {
+  const saasClient = fakeSaasClient(() => ({ success: true }));
+  const { client } = await connect({ mode: "saas", saasClient });
+
+  const result = await client.callTool({
+    name: "import_contacts_from_file",
+    arguments: { audienceName: "A", campaignName: "C" },
+  });
+
+  assert.equal(result.isError, true);
+  assert.equal(saasClient.calls.length, 0);
+});
+
+test("D5: import_contacts_from_file refuses both filePath and s3Bucket/s3Key together", async () => {
+  const saasClient = fakeSaasClient(() => ({ success: true }));
+  const { client } = await connect({ mode: "saas", saasClient });
+
+  const result = await client.callTool({
+    name: "import_contacts_from_file",
+    arguments: {
+      filePath: "/tmp/x.xlsx",
+      s3Bucket: "aloapp-handoff",
+      s3Key: "lusha-exports/abc-x.xlsx",
+      audienceName: "A",
+      campaignName: "C",
+    },
+  });
+
+  assert.equal(result.isError, true);
+  assert.equal(saasClient.calls.length, 0);
+});
+
 test("regression: automation tools still point at the local-shaped path even in saas mode (pre-existing, unchanged gap)", async () => {
   const saasClient = fakeSaasClient(() => ({ success: true }));
   const { client } = await connect({ mode: "saas", saasClient });

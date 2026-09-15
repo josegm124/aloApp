@@ -46,6 +46,7 @@ final class MailchimpLambdaContext {
         "com.cead.platform.infrastructure.aws",
         "com.cead.platform.infrastructure.billing",
         "com.cead.platform.infrastructure.env",
+        "com.cead.platform.infrastructure.handoff",
         "com.cead.platform.infrastructure.usage",
         "com.cead.platform.application.entitlement",
         "com.cead.platform.application.usage",

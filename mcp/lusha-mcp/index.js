@@ -245,6 +245,54 @@ export function createServer({ mode, localApiBaseUrl, jarPath, javaBin, saasClie
     );
 
     server.tool(
+      "export_prospects",
+      "COSTS REAL MONEY. Searches Lusha for prospects and uploads the result to a private, " +
+        "temporary S3 location — never returned to you directly, and never stored anywhere " +
+        "permanent. Searching bills per result; unlocking email/phone (via `reveal`) bills again " +
+        "per contact per field. You MUST pass confirmSpend: true, and only after telling the user " +
+        "what will be searched and that it costs credits — this tool refuses to run otherwise. " +
+        "Always set maxRevealCredits as a hard spend cap.\n\n" +
+        "TO ADD THESE CONTACTS TO MAILCHIMP: this tool only searches and uploads — it never " +
+        "contacts Mailchimp. Take this result's bucket and key and pass them as s3Bucket/s3Key to " +
+        "mailchimp-mcp's import_contacts_from_file tool. Together the two calls reproduce the old " +
+        "single-step 'search and import' flow. The uploaded object is deleted as soon as that " +
+        "import reads it (or automatically within 24 hours regardless) — it is never a place to " +
+        "leave data.",
+      {
+        confirmSpend: z.boolean().describe("Must be true. Confirms the user was told this search will spend Lusha credits."),
+        jobTitles: z.array(z.string()).optional(),
+        seniorities: z.array(z.string()).optional(),
+        departments: z.array(z.string()).optional(),
+        industries: z.array(z.string()).optional(),
+        companyNames: z.array(z.string()).optional(),
+        companyDomains: z.array(z.string()).optional(),
+        countries: z.array(z.string()).optional(),
+        companySizes: z.array(z.object({ min: z.number().int().optional(), max: z.number().int().optional() })).optional(),
+        requiredDataPoints: z.array(z.string()).optional(),
+        excludedCompanyDomains: z.array(z.string()).optional(),
+        maxContactsPerCompany: z.number().int().positive().optional(),
+        reveal: z.array(z.enum(["EMAILS", "PHONES"])).optional().describe("Leave empty unless the user actually needs contact details — each field is billed again per contact."),
+        deduplicateBy: z.enum(["EMAIL", "COMPANY", "DOMAIN", "PHONE", "NONE"]).optional(),
+        maxResults: z.number().int().positive().optional(),
+        maxRevealCredits: z.number().int().positive().describe("Hard cap on credits this call may spend."),
+      },
+      async ({ confirmSpend, ...args }) => {
+        if (!confirmSpend) {
+          return toolError({
+            message:
+              "Refused: confirmSpend must be true. Tell the user exactly what this search will look " +
+              "for and that Lusha bills per result (and again per revealed field) before calling this again.",
+          });
+        }
+        try {
+          return toolText(await saasClient.call("POST", "/lusha/export", args, 120_000));
+        } catch (err) {
+          return toolError(err);
+        }
+      },
+    );
+
+    server.tool(
       "get_credit_usage",
       "Reads the current Lusha provider credit balance/plan for this integration — creditsTotal, " +
         "creditsUsed, creditsAvailable, and creditScope (may be UNKNOWN — never invented, aloApp " +

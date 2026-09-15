@@ -29,6 +29,7 @@ final class LushaLambdaContext {
         "com.cead.platform.infrastructure.aws",
         "com.cead.platform.infrastructure.billing",
         "com.cead.platform.infrastructure.env",
+        "com.cead.platform.infrastructure.handoff",
         "com.cead.platform.infrastructure.usage",
         "com.cead.platform.application.entitlement",
         "com.cead.platform.application.usage",
@@ -51,6 +52,12 @@ final class LushaLambdaContext {
                             // /tmp; the local-mode file appenders fail to open there and Spring
                             // Boot treats that as fatal, aborting the whole cold start.
                             .profiles("saas", "lambda")
+                            .properties(
+                                    // Search/reveal never touch ExportPathResolver, so this was never
+                                    // needed until LushaExportLambdaHandler reused the local-mode
+                                    // ExportLushaProspectsUseCase, which does - mirrors
+                                    // MailchimpLambdaContext's identical override, same reason.
+                                    "app.export.base-directory=/tmp/prospect-automation")
                             .run();
         }
         return context;

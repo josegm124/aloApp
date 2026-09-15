@@ -1571,3 +1571,61 @@ reaches these routes. Tracked as a release-hardening item.
 
 **Next**: user to run `npm run dev` and visually verify the app; deploy `aloapp-web` somewhere
 (S3+CloudFront or similar) once verified; fix the open-redirect gap before any non-DEV traffic.
+
+## 21. D5 — Lusha→Mailchimp Ephemeral S3 Handoff — ✅ IMPLEMENTED (2026-09-15)
+
+Closes D5's own deferred item (§2 and the F005 deferred-array entry): the local-mode xlsx handoff
+(`lusha_search_prospects` writes a file, `import_contacts_from_file` reads it) had no SaaS-mode
+equivalent - `MailchimpImportLambdaHandler`'s own javadoc said as much (`filePath` "only has a valid
+meaning in SaaS production once the Lusha->Mailchimp S3 handoff exists"). Confirmed via `grep` before
+building anything: no current SaaS code path needed this (`lusha-mcp`'s saas-mode tool set never
+wrote a file), so this was genuinely-tracked debt, not invented scope - closing it now was explicit
+user instruction ("si aun asi se necesita meterlo a un S3 crealo... pero que sea temporal").
+
+**Design - upload/process/discard only, reusing every existing use case unchanged:**
+- `EphemeralS3Handoff` (new, `common-platform/infrastructure/handoff` - deliberately its own narrow
+  package, scanned only by lusha-service's and mailchimp-service's Lambda contexts, not Gmail's or
+  platform-service's): thin `S3Client` wrapper, `upload`/`downloadTo`/`delete`. Bucket name read
+  lazily per call (not at construction) so a Lambda that merely loads the bean via component scan,
+  but never calls it, never fails cold start over a bucket-name env var it was never given - same
+  IAM/env-scoping lesson as `GetSubscriptionStatusFunction`'s and the Stripe webhook secret's
+  regression tests, applied proactively this time instead of found live.
+- `LushaExportLambdaHandler` (new, `POST /lusha/export`): reuses `ExportLushaProspectsUseCase`
+  completely unchanged - writes the .xlsx to this Lambda's own `/tmp` exactly as local mode does -
+  then uploads that file to the bucket and deletes the local copy. Metered like `search` (aloApp
+  usage) and billed by Lusha like the local export tool. Response never carries the dataset, only
+  `bucket`/`key` (PII-minimization, matches `ExportedFile`'s own existing "path, not data" principle).
+- `MailchimpImportLambdaHandler` (extended): now accepts `s3Bucket`/`s3Key` as an alternative to
+  `filePath`. When given, downloads the object into this Lambda's own `/tmp` under the one directory
+  `ImportContactsFromFileUseCase` already validates against, imports exactly as before, then deletes
+  both the local copy and the S3 object - success or failure, always cleaned up.
+- `LushaMailchimpHandoffBucket` (new, `PlatformStack`): blocked public access, S3-managed encryption,
+  `RemovalPolicy.DESTROY` + `autoDeleteObjects(true)`, and a 24-hour lifecycle expiration on every
+  object as a backstop in case a caller's own delete is skipped by a crash - satisfies the explicit
+  "temporary, never pay to store something we don't use" instruction two ways (app-level immediate
+  delete, infra-level 24h hard expiry). `autoDeleteObjects(true)` provisions CDK's own singleton
+  custom-resource Lambda (28th `AWS::Lambda::Function` in the stack, not one of "ours").
+- IAM scoped tightly per function, not the shared `lushaEnv`/`mailchimpEnv` maps: `LushaExportFunction`
+  gets `PutObject` on `lusha-exports/*` only; `MailchimpImportFunction` gets `GetObject`/`DeleteObject`
+  on the same prefix only. Neither gets a blanket bucket grant.
+- MCP: `lusha-mcp` gained `export_prospects` (saas mode only, same `confirmSpend`/`maxRevealCredits`
+  guardrails as local mode's `lusha_search_prospects`); `mailchimp-mcp`'s `import_contacts_from_file`
+  now accepts `s3Bucket`/`s3Key` as an alternative to `filePath` (mutually exclusive, validated in the
+  handler), completing the chained flow end to end in SaaS mode for the first time.
+
+**Verification**: full root Maven reactor (`mvn clean test`, JDK 21) green, including 3 new
+`LushaExportLambdaHandlerTest` cases and 3 new `MailchimpImportLambdaHandlerTest` S3-flow cases.
+`platform-cdk` (own reactor, needs the 4 product jars built first): 15/15 tests green, including new
+bucket-property and env-var-scoping regression tests. `cdk synth`: clean. `cdk diff` against the live
+deployed stack (read-only, reviewed): every new IAM statement scoped to a specific table/bucket ARN
+or prefix pattern, zero bare wildcards; every existing Lambda shows only a `Code.S3Key` hash change
+(rebuilt artifact, no logic touched for Gmail/most of Mailchimp) plus the expected Version/Alias/
+Deployment churn that follows any code change; the only genuinely new resources are the bucket, its
+auto-delete custom resource, `LushaExportFunction` and its role, and the `/lusha/export` route.
+`mcp/lusha-mcp` (18/18) and `mcp/mailchimp-mcp` (13/13) JS test suites green. **Not yet deployed** -
+awaiting the user's explicit per-deploy authorization per this project's standing AWS deploy
+discipline.
+
+```
+D5_HANDOFF_STATUS = IMPLEMENTED / VERIFIED LOCALLY / NOT DEPLOYED
+```

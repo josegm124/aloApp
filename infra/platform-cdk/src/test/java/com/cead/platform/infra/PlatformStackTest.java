@@ -44,15 +44,19 @@ class PlatformStackTest {
     }
 
     @Test
-    void createsTwentySixLambdaFunctions() {
+    void createsTwentyEightLambdaFunctions() {
         Template template = synthesize();
         // register, login, refresh, logout, authorizer (F002) + mailchimp export, import (F003) +
         // 7 gmail functions (F004): accounts, messages, message-by-id, search, connect,
-        // disconnect, oauth-callback + 4 lusha functions (F005): usage, search, reveal-quote,
-        // reveal + 3 Stage 4 functions: create-setup-session, setup-page, complete-setup + 5
-        // Block C functions: checkout, manage-products, portal, webhook, get-subscription-status
-        // (the last one added for Web V1's "view current plan" screen).
-        template.resourceCountIs("AWS::Lambda::Function", 26);
+        // disconnect, oauth-callback + 5 lusha functions (F005 + D5): usage, search, reveal-quote,
+        // reveal, export + 3 Stage 4 functions: create-setup-session, setup-page, complete-setup +
+        // 5 Block C functions: checkout, manage-products, portal, webhook, get-subscription-status
+        // (the last one added for Web V1's "view current plan" screen) = 27 of "ours" + 1 CDK-
+        // provisioned singleton custom-resource Lambda (D5's handoff bucket is this stack's first
+        // S3 bucket, and the first to use autoDeleteObjects(true) - CDK backs that with its own
+        // shared Lambda that empties the bucket on stack deletion, so cdk destroy never fails or
+        // leaves an orphaned non-empty bucket behind).
+        template.resourceCountIs("AWS::Lambda::Function", 28);
     }
 
     @Test
@@ -129,12 +133,12 @@ class PlatformStackTest {
         // Mailchimp: export, import (F003). Gmail: accounts (GET), connect (POST), disconnect
         // (DELETE), messages (GET), message-by-id (GET), search (GET) (F004) - oauth/callback is
         // deliberately excluded, see eightRoutesRemainPublic. Lusha: usage (GET), search (POST),
-        // reveal/quote (POST), reveal (POST) (F005) - all four protected, none public. Stage 4:
-        // POST /integrations/{provider}/setup (protected - mints a link); its {token} sub-resource
-        // is deliberately public, see eightRoutesRemainPublic. Block C: checkout, products, portal,
-        // subscription (GET, Web V1) - all four protected; webhook is deliberately public, see
-        // eightRoutesRemainPublic.
-        assertThat(customAuthMethods).hasSize(17);
+        // export (POST, D5), reveal/quote (POST), reveal (POST) (F005) - all five protected, none
+        // public. Stage 4: POST /integrations/{provider}/setup (protected - mints a link); its
+        // {token} sub-resource is deliberately public, see eightRoutesRemainPublic. Block C:
+        // checkout, products, portal, subscription (GET, Web V1) - all four protected; webhook is
+        // deliberately public, see eightRoutesRemainPublic.
+        assertThat(customAuthMethods).hasSize(18);
     }
 
     @Test
@@ -165,6 +169,11 @@ class PlatformStackTest {
             var properties = (Map<String, Object>) function.get("Properties");
             String handler = String.valueOf(properties.get("Handler"));
             var environment = (Map<String, Object>) properties.get("Environment");
+            // D5's handoff bucket's autoDeleteObjects(true) provisions CDK's own singleton
+            // custom-resource Lambda, which carries no Handler/Environment shaped like this
+            // project's own functions - skip it rather than assume every Lambda in the template
+            // is one of ours.
+            if (environment == null) continue;
             var variables = (Map<String, Object>) environment.get("Variables");
             boolean hasWebhookSecretRef = variables.containsKey("STRIPE_WEBHOOK_SIGNING_SECRET_REF");
 
@@ -202,6 +211,64 @@ class PlatformStackTest {
             var variables = (Map<String, Object>) environment.get("Variables");
             assertThat(variables.keySet()).doesNotContain("STRIPE_API_KEY_SECRET_REF", "STRIPE_WEBHOOK_SIGNING_SECRET_REF");
             assertThat(variables.keySet()).contains("SUBSCRIPTIONS_TABLE_NAME", "ENTITLEMENTS_TABLE_NAME");
+        }
+    }
+
+    /**
+     * D5's ephemeral Lusha-&gt;Mailchimp handoff bucket: never public, encrypted, destroyed with
+     * the stack, and every object expires within 24 hours regardless of whether the application
+     * code's own delete-after-processing ran - this must never become a persistent store.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void handoffBucketIsPrivateEncryptedAndExpiresObjectsWithinADay() {
+        Template template = synthesize();
+        Map<String, Map<String, Object>> buckets = template.findResources("AWS::S3::Bucket", Map.of());
+        assertThat(buckets).hasSize(1);
+
+        var properties = (Map<String, Object>) buckets.values().iterator().next().get("Properties");
+        var publicAccessBlock = (Map<String, Object>) properties.get("PublicAccessBlockConfiguration");
+        assertThat(publicAccessBlock.get("BlockPublicAcls")).isEqualTo(true);
+        assertThat(publicAccessBlock.get("BlockPublicPolicy")).isEqualTo(true);
+        assertThat(publicAccessBlock.get("IgnorePublicAcls")).isEqualTo(true);
+        assertThat(publicAccessBlock.get("RestrictPublicBuckets")).isEqualTo(true);
+
+        var lifecycleConfig = (Map<String, Object>) properties.get("LifecycleConfiguration");
+        var rules = (List<Map<String, Object>>) lifecycleConfig.get("Rules");
+        assertThat(rules).hasSize(1);
+        assertThat(rules.get(0).get("Status")).isEqualTo("Enabled");
+        assertThat(rules.get(0).get("ExpirationInDays")).isEqualTo(1);
+    }
+
+    /**
+     * Least-privilege check for the D5 handoff bucket env var, same lesson/pattern as {@link
+     * #getSubscriptionStatusFunctionGetsNoStripeSecretRefEnvVars} above: only the two functions
+     * that actually touch {@code EphemeralS3Handoff} - the Lusha export Lambda (writes) and the
+     * Mailchimp import Lambda (reads+deletes) - get the bucket name. Every other Lusha/Mailchimp
+     * Lambda merely loads that bean (component-scanned into both services' contexts) but never
+     * calls it, and must never be handed a bucket-name env var it has no matching IAM grant for.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void onlyTheLushaExportAndMailchimpImportFunctionsGetTheHandoffBucketEnvVar() {
+        Template template = synthesize();
+        Map<String, Map<String, Object>> functions = template.findResources("AWS::Lambda::Function", Map.of());
+
+        for (Map<String, Object> function : functions.values()) {
+            var properties = (Map<String, Object>) function.get("Properties");
+            String handler = String.valueOf(properties.get("Handler"));
+            var environment = (Map<String, Object>) properties.get("Environment");
+            // Same CDK singleton custom-resource Lambda noted in
+            // onlyTheWebhookFunctionGetsTheWebhookSigningSecretRefEnvVar above.
+            if (environment == null) continue;
+            var variables = (Map<String, Object>) environment.get("Variables");
+            boolean hasHandoffBucket = variables.containsKey("LUSHA_MAILCHIMP_HANDOFF_BUCKET_NAME");
+
+            if (handler.contains("LushaExportLambdaHandler") || handler.contains("MailchimpImportLambdaHandler")) {
+                assertThat(hasHandoffBucket).as(handler).isTrue();
+            } else {
+                assertThat(hasHandoffBucket).as(handler).isFalse();
+            }
         }
     }
 

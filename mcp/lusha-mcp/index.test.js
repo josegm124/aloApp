@@ -89,21 +89,60 @@ function resultJson(result) {
   return JSON.parse(result.content[0].text);
 }
 
-test("saas mode exposes exactly the five approved tools - no combined/wrapper tools", async () => {
+test("saas mode exposes exactly the six approved tools - no combined/wrapper tools", async () => {
   const saasClient = fakeSaasClient(() => ({ success: true }));
   const { client } = await connect({ mode: "saas", saasClient });
 
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name).sort();
 
-  // Stage 4 added get_setup_link additively - the original four F003/F005 tools are unchanged.
+  // Stage 4 added get_setup_link additively; D5 added export_prospects additively - the original
+  // four F003/F005 tools are unchanged.
   assert.deepEqual(names, [
+    "export_prospects",
     "get_credit_usage",
     "get_setup_link",
     "quote_contact_reveal",
     "reveal_contacts",
     "search_contacts",
   ]);
+});
+
+test("export_prospects refuses without confirmSpend and never calls the saasClient", async () => {
+  const saasClient = fakeSaasClient(() => ({ success: true }));
+  const { client } = await connect({ mode: "saas", saasClient });
+
+  const result = await client.callTool({
+    name: "export_prospects",
+    arguments: { jobTitles: ["CTO"], maxRevealCredits: 10 },
+  });
+
+  assert.equal(result.isError, true);
+  assert.equal(saasClient.calls.length, 0);
+});
+
+test("export_prospects calls POST /lusha/export and passes the bucket/key result through unchanged", async () => {
+  const saasClient = fakeSaasClient(() => ({
+    success: true,
+    data: { bucket: "aloapp-handoff", key: "lusha-exports/abc-x.xlsx", recordsExported: 3 },
+    providerUsage: { provider: "LUSHA", creditsCharged: 3 },
+    usage: { product: "LUSHA", used: 1, limit: 1000 },
+    executionId: "exec_1",
+  }));
+  const { client } = await connect({ mode: "saas", saasClient });
+
+  const result = await client.callTool({
+    name: "export_prospects",
+    arguments: { confirmSpend: true, jobTitles: ["CTO"], maxRevealCredits: 10 },
+  });
+
+  assert.equal(saasClient.calls.length, 1);
+  assert.equal(saasClient.calls[0].method, "POST");
+  assert.equal(saasClient.calls[0].path, "/lusha/export");
+  assert.deepEqual(saasClient.calls[0].body, { jobTitles: ["CTO"], maxRevealCredits: 10 });
+  const body = resultJson(result);
+  assert.equal(body.data.bucket, "aloapp-handoff");
+  assert.equal(body.data.key, "lusha-exports/abc-x.xlsx");
 });
 
 test("search_contacts calls POST /lusha/search and passes the response through unchanged", async () => {
