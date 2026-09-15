@@ -1626,6 +1626,51 @@ auto-delete custom resource, `LushaExportFunction` and its role, and the `/lusha
 awaiting the user's explicit per-deploy authorization per this project's standing AWS deploy
 discipline.
 
+**Deployed 2026-09-15, user-authorized (commit `143633c`), AWS DEV, `us-east-1`.** Pre-deploy gates:
+`mvn test` full reactor green (`mvn clean verify`'s Testcontainers-backed `*IT` DynamoDB-Local tests
+could not run in this sandbox - pre-existing `testcontainers-java 1.21.3`/Docker Engine 29.8 API
+1.56 incompatibility unrelated to D5, documented and explicitly accepted by the user as the gate
+substitute after 3 failed workarounds); `platform-cdk` 15/15; `cdk synth` clean; `cdk diff` reviewed
+twice (identical in substance both times, only non-reproducible jar-hash churn between runs).
+`cdk deploy`: `UPDATE_COMPLETE`, 122.76s, stack ARN
+`arn:aws:cloudformation:us-east-1:830814652644:stack/AloAppPlatformStack/ec640b20-afef-11f1-802d-0afff05bc5e1`.
+
+**Live read-only verification** (AWS CLI, same StackId confirmed): bucket
+`aloappplatformstack-lushamailchimphandoffbucketebd-1nxs97r6cok8` exists; all 4
+`PublicAccessBlockConfiguration` flags `true`; `AES256` default encryption; lifecycle rule `Enabled`,
+1-day expiration; `LushaExportFunction`'s role has only `s3:PutObject*`/`Abort*` on
+`.../lusha-exports/*` (no Get/Delete, no bucket-level grant); `MailchimpImportFunction`'s role has
+only `s3:GetObject*`/`GetBucket*`/`List*`/`DeleteObject*` on the bucket + `.../lusha-exports/*` (no
+Put); 4 unrelated Lambdas (Mailchimp export, Lusha search/usage, Gmail accounts) confirmed to have
+zero S3 permissions; both functions' `LUSHA_MAILCHIMP_HANDOFF_BUCKET_NAME` env var confirmed present
+only on those two, absent from `MailchimpExportFunction`.
+
+**Controlled E2E** (real S3, stub Lusha/Mailchimp clients - no real provider call, no credits spent,
+per explicit instruction): two temporary, never-committed JUnit classes (deleted immediately after
+use) exercised the exact business logic `LushaExportLambdaHandler`/`MailchimpImportLambdaHandler`
+call - `ExportLushaProspectsUseCase`+`EphemeralS3Handoff` real-uploaded a controlled export to the
+real bucket; `EphemeralS3Handoff`+`ImportContactsFromFileUseCase` (real `ContactsWorkbookImportReader`,
+stub `MailchimpClient`) downloaded and genuinely parsed it (`MemberUpsert[email=...]` content matched
+what was exported), reaching `SUCCESS`/1 contact created. Independently verified via AWS CLI: the
+consumed object's `HeadObject` returns 404 after; an unauthenticated HTTPS GET on the object returned
+403 `AccessDenied`; a deliberately-invalid first attempt (no revealed email, import correctly
+rejected before ever calling `upsertMember`) left its object in place with a real AWS `Expiration`
+header confirming the 24h lifecycle backstop - manually cleaned up rather than left to expire, per
+the same "don't pay to store what isn't needed" instruction; final `list-objects-v2` confirmed the
+bucket empty, nothing unrelated touched. Note precisely what this did and didn't cover: it exercised
+the real S3 wiring and the real parsing/import business logic end-to-end, not a literal authenticated
+HTTP call through the live API Gateway route with a real Bearer token (that layer - Authorizer,
+entitlement, usage - is already covered by the existing unit test suite and was not re-verified live
+here, consistent with never touching real Lusha/Mailchimp or spending credits).
+
 ```
-D5_HANDOFF_STATUS = IMPLEMENTED / VERIFIED LOCALLY / NOT DEPLOYED
+LUSHA_MAILCHIMP_S3_HANDOFF = PASS
+S3_SECURITY = PASS
+S3_IMMEDIATE_DELETE = PASS
+S3_LIFECYCLE_FALLBACK = PASS
+S3_HANDOFF_STATUS = COMPLETE / FROZEN
+```
+
+```
+D5_HANDOFF_STATUS = COMPLETE / FROZEN / DEPLOYED 2026-09-15 AWS DEV / LIVE-VERIFIED
 ```
