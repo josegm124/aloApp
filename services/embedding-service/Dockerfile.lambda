@@ -21,8 +21,6 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch \
     && pip install --no-cache-dir -r requirements.txt
 
-COPY app/ app/
-
 ENV EMBEDDING_MODEL=intfloat/multilingual-e5-base
 ENV HF_HOME=/app/.cache/huggingface
 
@@ -31,7 +29,15 @@ ENV HF_HOME=/app/.cache/huggingface
 # without this every cold start would pay a slow, network-dependent download before serving its
 # first request. This also makes "image size incl. weights" (the plan's own concern for the
 # 10GB container image limit) something `docker build` verifies directly, not a runtime unknown.
+#
+# Deliberately BEFORE `COPY app/ app/` below (this RUN doesn't touch app/ at all - it only needs
+# requirements.txt's already-installed packages): Docker's layer cache is positional, so if this
+# came after the COPY, every app.py-only change (e.g. Meeting V1's additive "mode" field) would
+# invalidate this layer too and force a slow, memory-heavy ~1.1GB re-download for no reason -
+# confirmed live during Meeting V1's cdk diff, where exactly that ordering OOM-killed the build.
 RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('${EMBEDDING_MODEL}')"
+
+COPY app/ app/
 
 # The base image's own ENTRYPOINT (/lambda-entrypoint.sh) is AWS's Runtime Interface Client,
 # which expects a classic "module.handler" CMD and drives the function itself - incompatible

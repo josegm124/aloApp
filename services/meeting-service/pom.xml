@@ -35,11 +35,10 @@
     </dependencyManagement>
 
     <dependencies>
-        <dependency>
-            <groupId>com.cead</groupId>
-            <artifactId>common-core</artifactId>
-            <version>${project.version}</version>
-        </dependency>
+        <!-- Deliberately NOT common-core - unused (no ExecutionContext/ExecutionLogger, no local
+             REST mode to reuse), and pulling it in bundles spring-boot-starter-web + validation +
+             springdoc-openapi (Swagger UI assets) for nothing - see common-meeting/pom.xml's
+             comment for the live AWS::Lambda::Function CREATE_FAILED this caused. -->
         <dependency>
             <groupId>com.cead</groupId>
             <artifactId>common-meeting</artifactId>
@@ -49,11 +48,6 @@
             <groupId>com.cead</groupId>
             <artifactId>common-platform</artifactId>
             <version>${project.version}</version>
-        </dependency>
-
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
 
         <dependency>
@@ -69,6 +63,14 @@
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>secretsmanager</artifactId>
+        </dependency>
+
+        <!-- MeetingLambdaJson's JavaTimeModule - was previously transitive through common-core's
+             spring-boot-starter-web (which auto-configures it), now declared directly since that
+             dependency is gone. Version managed by the root pom's spring-boot-starter-parent. -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.datatype</groupId>
+            <artifactId>jackson-datatype-jsr310</artifactId>
         </dependency>
 
         <!-- Thin Lambda handlers (com.cead.meeting.lambda) - no full Spring Boot server. -->

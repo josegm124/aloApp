@@ -35,14 +35,21 @@
     </dependencyManagement>
 
     <dependencies>
-        <dependency>
-            <groupId>com.cead</groupId>
-            <artifactId>common-core</artifactId>
-            <version>${project.version}</version>
-        </dependency>
+        <!-- Deliberately NOT common-core: nothing here actually uses it (no ExecutionContext/
+             ExecutionLogger - see IngestDocumentUseCase's own javadoc for why plain SLF4J logging
+             was chosen instead), and pulling it in bundles spring-boot-starter-web +
+             spring-boot-starter-validation + springdoc-openapi-starter-webmvc-ui (Swagger UI's
+             static assets included) for nothing - confirmed the real cause of a live
+             AWS::Lambda::Function CREATE_FAILED ("Unzipped size must be smaller than 262144000
+             bytes") on first deploy attempt; removing this dependency alone recovered ~50MB.
 
-        <!-- .docx extraction reuses poi-ooxml, already a common-core dependency (Excel export
-             uses the same library family). -->
+             .docx extraction needs poi-ooxml directly instead (was previously reused transitively
+             through common-core, which also has it for Excel export). -->
+        <dependency>
+            <groupId>org.apache.poi</groupId>
+            <artifactId>poi-ooxml</artifactId>
+            <version>${poi.version}</version>
+        </dependency>
 
         <!-- .pdf extraction. -->
         <dependency>

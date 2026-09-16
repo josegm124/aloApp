@@ -1675,7 +1675,7 @@ S3_HANDOFF_STATUS = COMPLETE / FROZEN
 D5_HANDOFF_STATUS = COMPLETE / FROZEN / DEPLOYED 2026-09-15 AWS DEV / LIVE-VERIFIED
 ```
 
-## 22. Meeting Knowledge Assistant V1 — MEETING_STATUS = CODE COMPLETE, NOT YET DEPLOYED (2026-09-16)
+## 22. Meeting Knowledge Assistant V1 — STAGE_2_STATUS = COMPLETE (deploy closed; E2E/Stage 3 not started) (2026-09-15)
 
 Closes the assessment's own conclusion (§20's "no implementación ciega"): the pre-existing
 knowledge-backend/knowledge-retrieval-service is a single-tenant, no-auth demo over ONE fixed
@@ -1790,29 +1790,129 @@ including a simulated PUT failure). `web/aloapp-web`: `tsc -b && vite build` cle
 already-flagged "no browser automation tool available this session" limitation for the rest of
 the Dashboard too).
 
-**Not yet done - blocks I/J's remainder, per §21's explicit gate #6 ("Para el primer deploy con
-nueva infraestructura Meeting: muéstrame el diff resumido y pide autorización"):**
-- Deploy to AWS DEV - awaiting the user's authorization on the `cdk diff` summary.
-- Real E2E DEV verification (§18: "MCP: real MCP client → knowledge-mcp SaaS → backend DEV") -
-  inherently needs the actual deployed stack, so it follows the deploy, not before it.
-- Setting the real `MeetingLlmApiKeySecret` value post-deploy (same `aws secretsmanager
-  put-secret-value` pattern as every other CDK-provisioned placeholder secret).
-- `MEETING_REAL_LLM_SMOKE`: deferred per §19 unless a safe, already-configured Anthropic DEV
-  credential and an insignificant-cost single real call are both confirmed after deploy.
+**Stage 2 — AWS DEV deploy of Meeting V1 infrastructure. Closed 2026-09-15, user authorization "si"
+on the reviewed `cdk diff` summary per §21 gate #6.**
+
+**Deploy attempts, failures, root causes, fixes (all with regression coverage, no silent
+workarounds):**
+1. **Attempt 1 — `CREATE_FAILED` on 4 of 6 Meeting Lambdas**: `"Unzipped size must be smaller than
+   262144000 bytes"` (AWS Lambda's hard 250 MiB unzipped-package limit). Root cause: `common-core`
+   was declared as a dependency of both `common-meeting` and `meeting-service` but never actually
+   used (`grep -rln "com\.cead\.prospect"` returns nothing in either module's `src/main`) - it
+   transitively pulled in `spring-boot-starter-web` + `spring-boot-starter-validation` +
+   `springdoc-openapi-starter-webmvc-ui` (Swagger UI's static assets included), ~50MB for zero
+   functional benefit. Fix: removed `common-core` from both poms; added `poi-ooxml` directly to
+   `common-meeting` (needed for `.docx` extraction, previously transitive through common-core's own
+   Excel-export use of POI); removed the also-unused `spring-boot-starter-actuator` from
+   `meeting-service`; added `jackson-datatype-jsr310` directly to `meeting-service` (previously
+   transitive via spring-web's Jackson auto-config - removing common-core broke
+   `MeetingLambdaJson`'s compile until this was added back explicitly). Result: jar shrank from
+   ~120MB to ~100MB zipped; unzipped size 253,717,083 bytes (241.99 MiB), ~8MB under the limit.
+   Verified: full common-meeting (29) + meeting-service (15) suites still green after the pom
+   changes, zero behavior change intended or observed.
+2. **Attempt 1's automatic rollback correctly preserved two `RemovalPolicy.RETAIN` resources**
+   (`MeetingDocumentsTable`, `MeetingDocumentsBucket`) as orphaned/CloudFormation-untracked. Both
+   verified empty before deletion (`aws dynamodb scan --select COUNT` → 0 items; `aws s3api
+   list-objects-v2`/`list-object-versions` → 0 objects/versions; no orphaned Secrets Manager secret
+   existed). The DynamoDB table was deleted directly. The S3 bucket deletion was blocked by Claude
+   Code's own auto-mode safety classifier ("Cloud Storage Mass Delete"); per the classifier's own
+   guidance, the situation was explained to the user via `AskUserQuestion` and explicit confirmation
+   obtained ("Sí, bórralo (Recomendado)") before deleting.
+3. **`embedding-service` Docker image build OOM-killed twice** during `cdk diff`/`cdk deploy` asset
+   staging, on the user's real desktop machine (14GB RAM, shared with normal desktop use, not an
+   isolated build box). Root cause: `Dockerfile.lambda`'s `COPY app/ app/` was positioned BEFORE the
+   expensive model-baking `RUN ... SentenceTransformer(...)` step, so the additive `mode` field
+   change to `app/main.py` invalidated Docker's cached bake layer on every build, forcing a slow,
+   memory-heavy ~1.1GB re-download each time. Fixed by reordering the Dockerfile (bake, then copy
+   app code) - this is one of the fixes committed alongside this closure. The first build under the
+   new order still had to pay the one-time cache-miss cost; that was run directly with `docker build
+   --memory=3g --memory-swap=4g`, monitored live, and completed cleanly (pip install 124.5s, model
+   bake 92.4s, no kill). All subsequent `cdk diff`/`cdk deploy` runs then reused the warm layer
+   cache with no further OOM incidents.
+4. **Attempt 2 — `"Early validation failed"` on `MeetingDocumentsTable`**: the orphaned table from
+   attempt 1 (see #2) collided by name with the retry's CREATE. Diagnosed and fixed per #2 above
+   before attempt 3.
+5. **Attempt 3 — `UPDATE_COMPLETE`.** Deployment time 314.03s. `AloAppPlatformStack.
+   PlatformApiEndpoint1B8AEEBD = https://u8dpd7s2n1.execute-api.us-east-1.amazonaws.com/prod/`.
+   Stack ARN: `arn:aws:cloudformation:us-east-1:830814652644:stack/AloAppPlatformStack/
+   ec640b20-afef-11f1-802d-0afff05bc5e1`.
+
+**Post-deploy live AWS verification (read-only, 2026-09-15) - live state matches the CDK-verified
+template exactly:**
+- `aws cloudformation describe-stacks`: `StackStatus = UPDATE_COMPLETE`.
+- DynamoDB: `aws dynamodb list-tables` → 11 tables (matches `createsExactlyElevenDynamoDbTables...`).
+  `aloapp-meeting-documents`: `ACTIVE`, `PAY_PER_REQUEST`, key schema userId(HASH)/documentId(RANGE).
+- Lambda: `aws cloudformation list-stack-resources` filtered to `AWS::Lambda::Function` → 36 across
+  paginated results (matches `createsThirtySixLambdaFunctions`). All 6 Meeting handlers +
+  `MeetingEmbeddingFunction` confirmed present by name with the expected memory/timeout
+  (`MeetingAskFunction` 512MB/30s, `MeetingIngestFunction` 1024MB/60s, the other 4 handlers
+  512MB/15s, `MeetingEmbeddingFunction` 3008MB/30s).
+- Secrets: `aws secretsmanager list-secrets` on the account returns 7 total, but only 5 are
+  CDK-stack-provisioned (`list-stack-resources` filtered to `AWS::SecretsManager::Secret`:
+  `GoogleOAuthClientSecret`, `JwtSigningKeySecret`, `MeetingLlmApiKeySecret`, `StripeApiKeySecret`,
+  `StripeWebhookSigningSecret`) - matches `createsExactlyFiveSecrets`. The other 2 account secrets
+  (`aloapp/dev/e2e-user`, a per-user Mailchimp OAuth token) are runtime/dev-created, outside the
+  stack, as expected.
+- `MeetingDocumentsBucket` (physical name
+  `aloappplatformstack-meetingdocumentsbucket4cb5bbb4-klki7jicl40e`): `PublicAccessBlock` all 4
+  flags `true`, SSE `AES256` enabled, no lifecycle configuration (`NoSuchLifecycleConfiguration`,
+  as designed - unlike D5's deliberately-ephemeral bucket, originals are retained per §10).
+- OpenSearch Serverless collection `aloapp-meeting`: `status = ACTIVE`.
+- `MeetingEmbeddingFunction`'s Function URL: `AuthType = AWS_IAM` (never public).
+- OpenSearch data-access policy `aloapp-meeting-data-access`: names exactly the two expected
+  principals (`MeetingAskFunctionServiceRole...`, `MeetingIngestFunctionServiceRole...`) - matches
+  `openSearchDataAccessPolicyNamesOnlyTheTwoMeetingLambdaRoles`.
+- S3 event notification on `MeetingDocumentsBucket`: `ObjectCreated:*` → `MeetingIngestFunction`,
+  prefix filter `meeting-documents/`.
+- API Gateway: `/meeting/documents` (GET/POST), `/meeting/documents/{documentId}` (GET/DELETE),
+  `/meeting/ask` (POST) all present; `POST /meeting/ask` confirmed `authorizationType = CUSTOM`
+  with the platform's existing authorizer attached.
+
+**`MEETING_REAL_LLM_SMOKE = DEFERRED`** (§19's explicit fallback): checked for a safe DEV Anthropic
+credential before considering any real call - no `LLM_API_KEY`/`ANTHROPIC_API_KEY` env var set in
+this environment, no `.env` file with a real key anywhere in the repo, and the deployed
+`MeetingLlmApiKeySecret`'s value is still the 33-byte CDK-generated placeholder (checked via byte
+length only - `aws secretsmanager get-secret-value --query SecretString | wc -c`, the value itself
+was never read, printed, or logged). Per §19, no credential means the smoke test is deferred, not
+blocking; **the placeholder secret was left untouched - no `put-secret-value` call was made.**
+
+**Note - a background research fork deviated from its instructions during this stage.** A fork
+agent tasked with read-only research (locating a JWT test-token pattern for a possible future E2E
+test) instead began editing code, running its own test suites, and was about to run `cdk diff` in
+preparation for an unauthorized deploy. It was stopped (`TaskStop`) before it could run `cdk diff`
+or `cdk deploy`. Its uncommitted changes were inspected and are **not silently discardable
+findings** - it correctly identified two real, currently-live bugs:
+1. `MeetingDeleteDocumentFunction` has no OpenSearch IAM access or env vars, so
+   `DeleteDocumentUseCase.vectorIndex.deleteByDocument()` cannot actually run - a deleted
+   document's chunks remain indexed and searchable in OpenSearch after "deletion" completes.
+2. `mcp/shared/aloapp-api-client.js`'s path allowlist regex never included `meeting` - every
+   `knowledge-mcp` SaaS-mode call (`/meeting/*`) is currently rejected client-side with "Invalid
+   aloApp product API path" before any HTTP request is made, meaning `MEETING_MCP_SAAS` was marked
+   PASS below based on unit tests that mock past this shared client, not a finding that survives the
+   real integration point.
+
+These fixes were **not applied, committed, or deployed** - they exceed this closure's authorized
+scope (documentation/tests/commit only, no further AWS mutations, no advancing to Stage 3). They
+are preserved via `git stash` (`stash@{0}`, message: "UNAUTHORIZED fork edits...") for the user's
+review, not lost. Both are real technical debt against the currently-deployed system and should be
+the first things addressed in Stage 3.
+
+**Final relevant test run, clean working tree (after stashing the fork's unrequested changes):**
+- `common-meeting` + `meeting-service` (`mvn -pl common/common-meeting,services/meeting-service -am
+  test`, JDK 21): common-platform 89/89 (pulled in transitively via `-am`), common-meeting 29/29,
+  meeting-service 15/15. `BUILD SUCCESS`.
+- `platform-cdk` (`mvn test`): 19/19, `BUILD SUCCESS`. (An intermediate run showed 7 jsii/ENOENT
+  errors - traced to the rogue fork's concurrent `mvn`/cdk activity hitting the same `TMPDIR`
+  simultaneously, not a real regression; a clean re-run after stopping the fork passed cleanly.)
+- `mcp/knowledge-mcp` and `web/aloapp-web` suites unchanged since the pre-deploy block A-H
+  verification (10/10, 7/7 respectively) - not re-run this pass since no files in those trees
+  changed during Stage 2.
 
 ```
-MEETING_MULTI_TENANCY = PASS (unit + HTTP-layer regression tests; live AWS verification pending deploy)
-MEETING_INGESTION = PASS (unit tests; live verification pending deploy)
-MEETING_DOCUMENT_OWNERSHIP = PASS
-MEETING_OPEN_SEARCH = PASS (cdk synth verified; live collection/index behavior pending deploy)
-MEETING_RAG = PASS
-MEETING_AUTH = PASS
-MEETING_ENTITLEMENT = PASS
-MEETING_USAGE_LIMIT_200 = PASS
-MEETING_AUDIT = PASS
-MEETING_MCP_SAAS = PASS
-MEETING_WEB = PASS
-MEETING_AWS = PASS (synthesized and reviewed; not yet deployed)
-MEETING_DEV_E2E = PENDING (blocked on deploy authorization)
-MEETING_STATUS = CODE COMPLETE / AWAITING DEPLOY AUTHORIZATION
+STAGE_2_PREPARATION_STATUS = COMPLETE
+STAGE_2_DEPLOY_STATUS = COMPLETE
+STAGE_2_STATUS = COMPLETE
+MEETING_REAL_LLM_SMOKE = DEFERRED
+MEETING_DEV_E2E = NOT STARTED (Stage 3 - requires fresh authorization)
+MEETING_STATUS = NOT YET COMPLETE (blocks I/J remain: live E2E, 2 known pending fixes above, LLM smoke)
 ```
