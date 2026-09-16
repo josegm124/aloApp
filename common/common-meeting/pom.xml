@@ -69,6 +69,14 @@
             <artifactId>auth</artifactId>
         </dependency>
 
+        <!-- Diagnostic only (2026-09-16 OpenSearch 403 investigation): confirms the actually-
+             effective IAM principal at signing time via STS GetCallerIdentity, rather than assuming
+             the synthesized CDK policy matches what Lambda really vends at runtime. -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>sts</artifactId>
+        </dependency>
+
         <!-- Anthropic LLM client, same library/model this project already verified for this exact
              domain (docs/knowledge/latency-report.md) - see AnthropicMeetingLlmClient. -->
         <dependency>

@@ -94,6 +94,41 @@ class SigV4HttpClientTest {
     }
 
     @Test
+    void includesXAmzContentSha256AsASignedHeaderMatchingTheBody() throws InterruptedException {
+        // OpenSearch Serverless specifically requires this header, confirmed via AWS's own
+        // troubleshooting doc: "If you omit this header, OpenSearch Serverless can't validate the
+        // signature." Aws4Signer does not add it on its own - confirmed live (2026-09-16) that
+        // every real aoss call's signed headers omitted it, correlating with a persistent 403
+        // (x-aoss-response-hint: X01:gw-helper-deny) on index creation/bulk writes.
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+        SigV4HttpClient client =
+                new SigV4HttpClient(
+                        "us-east-1",
+                        StaticCredentialsProvider.create(
+                                AwsSessionCredentials.create("AKIAFAKE", "secretFake", "sessionTokenFake")));
+        String body = "{\"mappings\":{}}";
+
+        client.put(server.url("/meeting-chunks").uri(), "aoss", body);
+
+        RecordedRequest recorded = server.takeRequest();
+        String expectedHash = sha256Hex(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(recorded.getHeader("x-amz-content-sha256")).isEqualTo(expectedHash);
+    }
+
+    private static String sha256Hex(byte[] bytes) throws InterruptedException {
+        try {
+            byte[] hash = java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
+            StringBuilder hex = new StringBuilder(hash.length * 2);
+            for (byte b : hash) {
+                hex.append(Character.forDigit((b >> 4) & 0xF, 16)).append(Character.forDigit(b & 0xF, 16));
+            }
+            return hex.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Test
     void sendsTheExactBodyBytesThatWereSigned() throws InterruptedException {
         server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
         SigV4HttpClient client =
