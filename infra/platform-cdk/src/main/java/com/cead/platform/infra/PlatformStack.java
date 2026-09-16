@@ -708,9 +708,16 @@ public class PlatformStack extends Stack {
         meetingCollection.addDependency(meetingEncryptionPolicy);
         meetingCollection.addDependency(meetingNetworkPolicy);
 
-        // Data access policy: only the two Lambdas that actually touch OpenSearch
+        // Data access policy: only the three Lambdas that actually touch OpenSearch
         // (OpenSearchServerlessVectorIndexRepository) are named as principals - same
-        // least-privilege discipline as every DynamoDB/S3 grant above.
+        // least-privilege discipline as every DynamoDB/S3 grant above. Ask/ingest get the full
+        // index-management + document set (they create/search the index). Delete gets a narrower
+        // SECOND principal statement: DeleteDocumentUseCase.vectorIndex.deleteByDocument() only
+        // ever issues POST /{index}/_delete_by_query (see OpenSearchServerlessVectorIndexRepository)
+        // - a pure document-plane mutation, never index management (no ensureIndexExists() call on
+        // this path) and never a collection-level operation - so delete's principal is granted
+        // aoss:ReadDocument + aoss:WriteDocument on the index only, no Create/Delete/UpdateIndex,
+        // no collection-level rule at all.
         CfnAccessPolicy meetingDataAccessPolicy =
                 CfnAccessPolicy.Builder.create(this, "MeetingOpenSearchDataAccessPolicy")
                         .name("aloapp-meeting-data-access")
@@ -728,13 +735,22 @@ public class PlatformStack extends Stack {
                                         + meetingAskFn.getRole().getRoleArn()
                                         + "\",\""
                                         + meetingIngestFn.getRole().getRoleArn()
+                                        + "\"]},"
+                                        + "{\"Rules\":[{\"ResourceType\":\"index\",\"Resource\":[\"index/"
+                                        + meetingCollectionName
+                                        + "/*\"],\"Permission\":[\"aoss:ReadDocument\",\"aoss:WriteDocument\"]}],"
+                                        + "\"Principal\":[\""
+                                        + meetingDeleteDocumentFn.getRole().getRoleArn()
                                         + "\"]}]")
                         .build();
         meetingDataAccessPolicy.addDependency(meetingCollection);
 
         // Data access policy grants the OpenSearch-side permission; the calling Lambda's own IAM
         // role separately needs the standard aoss:APIAccessAll action on the collection - both
-        // are required (OpenSearch Serverless checks them independently).
+        // are required (OpenSearch Serverless checks them independently). aoss:APIAccessAll is the
+        // only IAM action AOSS defines for reaching its data plane at all (a coarse "can talk to
+        // AOSS" gate, not itself a least-privilege lever) - the actual scoping happens in the data
+        // access policy above.
         PolicyStatement meetingOpenSearchApiAccess =
                 PolicyStatement.Builder.create()
                         .effect(Effect.ALLOW)
@@ -743,8 +759,13 @@ public class PlatformStack extends Stack {
                         .build();
         meetingAskFn.addToRolePolicy(meetingOpenSearchApiAccess);
         meetingIngestFn.addToRolePolicy(meetingOpenSearchApiAccess);
+        meetingDeleteDocumentFn.addToRolePolicy(meetingOpenSearchApiAccess);
 
-        for (Function fn : new Function[] {meetingAskFn, meetingIngestFn}) {
+        // EMBEDDING_FUNCTION_URL stays ask/ingest-only (set above, near meetingEmbeddingFn) -
+        // deliberately NOT added for meetingDeleteDocumentFn: delete never embeds anything (see
+        // MeetingDependencies - embeddingProvider is only constructed when EMBEDDING_FUNCTION_URL
+        // is present), only removes already-indexed chunks by documentId/userId.
+        for (Function fn : new Function[] {meetingAskFn, meetingIngestFn, meetingDeleteDocumentFn}) {
             fn.addEnvironment("OPENSEARCH_COLLECTION_ENDPOINT", meetingCollection.getAttrCollectionEndpoint());
             fn.addEnvironment("OPENSEARCH_INDEX_NAME", meetingIndexName);
         }

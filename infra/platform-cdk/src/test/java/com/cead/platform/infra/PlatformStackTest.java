@@ -423,7 +423,7 @@ class PlatformStackTest {
      */
     @Test
     @SuppressWarnings("unchecked")
-    void onlyMeetingAskAndIngestFunctionsGetOpenSearchAndEmbeddingEnvVars() {
+    void onlyAskAndIngestFunctionsGetTheEmbeddingUrlOnlyAskIngestAndDeleteGetOpenSearch() {
         Template template = synthesize();
         Map<String, Map<String, Object>> functions = template.findResources("AWS::Lambda::Function", Map.of());
 
@@ -436,13 +436,19 @@ class PlatformStackTest {
             boolean hasOpenSearchEndpoint = variables.containsKey("OPENSEARCH_COLLECTION_ENDPOINT");
             boolean hasEmbeddingUrl = variables.containsKey("EMBEDDING_FUNCTION_URL");
 
-            if (handler.contains("MeetingAskLambdaHandler") || handler.contains("MeetingIngestS3EventLambdaHandler")) {
-                assertThat(hasOpenSearchEndpoint).as(handler).isTrue();
-                assertThat(hasEmbeddingUrl).as(handler).isTrue();
-            } else {
-                assertThat(hasOpenSearchEndpoint).as(handler).isFalse();
-                assertThat(hasEmbeddingUrl).as(handler).isFalse();
-            }
+            // Embedding is only ever called by ask (embed the question) and ingest (embed each
+            // passage) - MeetingDeleteDocumentLambdaHandler never embeds anything, only removes
+            // already-indexed chunks by documentId/userId (DeleteDocumentUseCase never touches
+            // EmbeddingProvider).
+            boolean needsEmbedding = handler.contains("MeetingAskLambdaHandler") || handler.contains("MeetingIngestS3EventLambdaHandler");
+            assertThat(hasEmbeddingUrl).as(handler).isEqualTo(needsEmbedding);
+
+            // OpenSearch itself is also needed by delete - DeleteDocumentUseCase.vectorIndex.
+            // deleteByDocument() must actually run so a deleted document's chunks stop being
+            // searchable, not just its DynamoDB/S3 records (§8-adjacent: confirmed live that
+            // without this, chunks stayed indexed and retrievable after "deletion").
+            boolean needsOpenSearch = needsEmbedding || handler.contains("MeetingDeleteDocumentLambdaHandler");
+            assertThat(hasOpenSearchEndpoint).as(handler).isEqualTo(needsOpenSearch);
         }
     }
 
@@ -469,10 +475,19 @@ class PlatformStackTest {
         }
     }
 
-    /** §8's IaC-level check: only MeetingAskFunction/MeetingIngestFunction's roles are named as OpenSearch data-access principals - no other Lambda can read/write the collection at all. */
+    /**
+     * §8's IaC-level check: only MeetingAskFunction/MeetingIngestFunction/
+     * MeetingDeleteDocumentFunction's roles are named as OpenSearch data-access principals - no
+     * other Lambda can read/write the collection at all. Also verifies least privilege BETWEEN
+     * those three: ask/ingest keep the full index-management + document permission set (they
+     * create/search the index), while delete is a separate, narrower principal statement with only
+     * aoss:ReadDocument/aoss:WriteDocument on the index - no CreateIndex/DeleteIndex/UpdateIndex
+     * (delete's only OpenSearch call is POST /{index}/_delete_by_query, never index management) and
+     * no collection-level rule at all.
+     */
     @Test
     @SuppressWarnings("unchecked")
-    void openSearchDataAccessPolicyNamesOnlyTheTwoMeetingLambdaRoles() {
+    void openSearchDataAccessPolicyNamesTheThreeMeetingLambdaRolesWithDeleteNarrowerThanAskIngest() {
         Template template = synthesize();
         Map<String, Map<String, Object>> accessPolicies =
                 template.findResources("AWS::OpenSearchServerless::AccessPolicy", Map.of());
@@ -492,7 +507,34 @@ class PlatformStackTest {
                         .map(p -> (String) ((List<Object>) p.get("Fn::GetAtt")).get(0))
                         .toList();
 
-        assertThat(referencedRoleLogicalIds).hasSize(2);
-        assertThat(referencedRoleLogicalIds).allMatch(id -> id.startsWith("MeetingAskFunctionServiceRole") || id.startsWith("MeetingIngestFunctionServiceRole"));
+        assertThat(referencedRoleLogicalIds).hasSize(3);
+        assertThat(referencedRoleLogicalIds)
+                .allMatch(
+                        id -> id.startsWith("MeetingAskFunctionServiceRole")
+                                || id.startsWith("MeetingIngestFunctionServiceRole")
+                                || id.startsWith("MeetingDeleteDocumentFunctionServiceRole"));
+
+        // Flatten literal string fragments (skip the Fn::GetAtt tokens themselves) to inspect the
+        // two rule-group objects' Permission lists directly.
+        StringBuilder flattened = new StringBuilder();
+        for (Object part : joinParts) {
+            if (part instanceof String literal) {
+                flattened.append(literal);
+            }
+        }
+        String policyJson = flattened.toString();
+        int secondGroupStart = policyJson.indexOf("]},{\"Rules\"");
+        assertThat(secondGroupStart).as("policy must have exactly two top-level rule-group objects").isPositive();
+        String askIngestGroup = policyJson.substring(0, secondGroupStart);
+        String deleteGroup = policyJson.substring(secondGroupStart);
+
+        assertThat(askIngestGroup).contains("\"ResourceType\":\"collection\"").contains("aoss:CreateIndex");
+        assertThat(deleteGroup)
+                .as("delete's rule group must be index-only, least-privilege")
+                .doesNotContain("\"ResourceType\":\"collection\"")
+                .doesNotContain("aoss:CreateIndex")
+                .doesNotContain("aoss:DeleteIndex")
+                .doesNotContain("aoss:UpdateIndex")
+                .contains("\"Permission\":[\"aoss:ReadDocument\",\"aoss:WriteDocument\"]");
     }
 }

@@ -100,11 +100,22 @@ final class MeetingDependencies {
         UploadUrlIssuer uploadUrlIssuer =
                 new S3PresignedUploadUrlIssuer(S3Presigner.builder().s3Client(s3Client).region(Region.of(region)).build(), documentsBucket);
 
-        EmbeddingProvider embeddingProvider = new FunctionUrlEmbeddingProvider(System.getenv("EMBEDDING_FUNCTION_URL"), region);
+        // Each Lambda handler's constructor builds a full MeetingDependencies regardless of which
+        // use case it will actually call, but PlatformStack only sets these three ports' env vars
+        // on the specific functions that need them (least privilege - see PlatformStack's Meeting
+        // data-access-policy comment). Constructing unconditionally here previously crashed every
+        // Lambda that didn't have EMBEDDING_FUNCTION_URL set - confirmed live: MeetingListDocuments/
+        // MeetingDocumentStatus/MeetingRequestUpload/MeetingDeleteDocument all failed at Lambda
+        // INIT with NullPointerException at FunctionUrlEmbeddingProvider's URI.create(null), before
+        // handleRequest ever ran. Guarding each port on its own required env var and leaving it
+        // null when unconfigured is safe here: the handlers that don't need a given port also never
+        // call the use case(s) that would dereference it (e.g. MeetingListDocumentsLambdaHandler
+        // only ever touches deps.listDocumentsUseCase).
+        EmbeddingProvider embeddingProvider = buildEmbeddingProvider(System.getenv("EMBEDDING_FUNCTION_URL"), region);
         VectorIndexRepository vectorIndex =
-                new OpenSearchServerlessVectorIndexRepository(
-                        System.getenv("OPENSEARCH_COLLECTION_ENDPOINT"), System.getenv("OPENSEARCH_INDEX_NAME"), region);
-        MeetingLlmClient llmClient = new AnthropicMeetingLlmClient(resolveSecretOrEnv("LLM_API_KEY_SECRET_REF", "LLM_API_KEY", region), System.getenv("LLM_MODEL"));
+                buildVectorIndex(System.getenv("OPENSEARCH_COLLECTION_ENDPOINT"), System.getenv("OPENSEARCH_INDEX_NAME"), region);
+        MeetingLlmClient llmClient =
+                buildLlmClient(resolveSecretOrEnv("LLM_API_KEY_SECRET_REF", "LLM_API_KEY", region), System.getenv("LLM_MODEL"));
 
         this.registerDocumentUploadUseCase = new RegisterDocumentUploadUseCase(documentRepository, uploadUrlIssuer, clock);
         this.listDocumentsUseCase = new ListDocumentsUseCase(documentRepository);
@@ -133,5 +144,29 @@ final class MeetingDependencies {
         }
         String plain = System.getenv(plainEnvVar);
         return (plain == null || plain.isBlank()) ? null : plain;
+    }
+
+    /**
+     * Package-private (not private) and taking plain String params rather than reading
+     * System.getenv() directly, specifically so a unit test can exercise the exact
+     * blank-env-var -> null-port guard without mocking environment variables or constructing real
+     * AWS SDK clients - see MeetingDependenciesPortWiringTest.
+     */
+    static EmbeddingProvider buildEmbeddingProvider(String embeddingFunctionUrl, String region) {
+        return isBlank(embeddingFunctionUrl) ? null : new FunctionUrlEmbeddingProvider(embeddingFunctionUrl, region);
+    }
+
+    static VectorIndexRepository buildVectorIndex(String openSearchCollectionEndpoint, String openSearchIndexName, String region) {
+        return isBlank(openSearchCollectionEndpoint)
+                ? null
+                : new OpenSearchServerlessVectorIndexRepository(openSearchCollectionEndpoint, openSearchIndexName, region);
+    }
+
+    static MeetingLlmClient buildLlmClient(String llmApiKey, String llmModel) {
+        return isBlank(llmApiKey) ? null : new AnthropicMeetingLlmClient(llmApiKey, llmModel);
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 }

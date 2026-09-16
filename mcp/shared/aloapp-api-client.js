@@ -49,8 +49,10 @@ export function createAloAppApiClient({
   return {
     _session: session, // Test seam; never included in a tool result.
     async call(method, path, body, timeoutMs = 30_000) {
-      // Paths are adapter-owned, never absolute URLs, auth endpoints or traversal.
-      if (typeof path !== "string" || !/^\/(?:lusha|gmail|mailchimp|integrations|api\/v1\/(?:lusha|gmail|mailchimp|system))(?:\/|$)/.test(path) ||
+      // Paths are adapter-owned, never absolute URLs, auth endpoints or traversal. "meeting" added
+      // for knowledge-mcp's SaaS mode - bare /meeting/... only (Meeting has no local desktop mode,
+      // so unlike lusha/gmail/mailchimp it never needs the legacy api/v1/ form).
+      if (typeof path !== "string" || !/^\/(?:lusha|gmail|mailchimp|meeting|integrations|api\/v1\/(?:lusha|gmail|mailchimp|system))(?:\/|$)/.test(path) ||
           path.includes("\\") || /(?:^|\/)\.\.?(?:\/|$)/.test(path) || /%2e|%2f|%5c/i.test(path.split("?")[0])) {
         throw new Error("Invalid aloApp product API path.");
       }

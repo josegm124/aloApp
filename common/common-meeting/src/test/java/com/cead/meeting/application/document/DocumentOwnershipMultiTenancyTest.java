@@ -79,6 +79,24 @@ class DocumentOwnershipMultiTenancyTest {
     }
 
     @Test
+    void deletedDocumentsChunksAreNoLongerRetrievableViaSearchNotJustGoneFromTheIndexedList() {
+        // Proves retrievability, not just internal state: search() is the exact path
+        // AskMeetingQuestionUseCase uses, so this is what "doc A chunks no longer retrievable"
+        // (not merely "the DynamoDB row is gone") actually means for a live RAG answer.
+        assertThat(vectorIndex.search("user-a", new float[] {1f}, 10))
+                .as("doc-a's chunk is searchable before delete")
+                .anyMatch(chunk -> chunk.documentId().equals("doc-a"));
+
+        deleteUseCase.execute("user-a", "doc-a");
+
+        assertThat(vectorIndex.search("user-a", new float[] {1f}, 10))
+                .as("doc-a's chunk must no longer be retrievable after delete")
+                .noneMatch(chunk -> chunk.documentId().equals("doc-a"));
+        // User B's chunk is untouched by deleting user A's document.
+        assertThat(vectorIndex.search("user-b", new float[] {1f}, 10)).anyMatch(chunk -> chunk.documentId().equals("doc-b"));
+    }
+
+    @Test
     void listDocumentsOnlyEverReturnsTheCallersOwn() {
         ListDocumentsUseCase listUseCase = new ListDocumentsUseCase(documentRepository);
 

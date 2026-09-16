@@ -99,6 +99,33 @@ test("product requests cannot target auth or another origin", async () => {
   }
 });
 
+test("a known-valid /meeting/* route is allowed through to the real request (knowledge-mcp SaaS mode)", async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url) => { calls.push(url); return new Response("{}", { status: 200 }); });
+  const client = createAloAppApiClient({ serverName: "knowledge", apiBaseUrl: "https://api", accessToken: "A1", refreshToken: "R1", cacheDir: tempDir() });
+  await client.call("GET", "/meeting/documents");
+  await client.call("POST", "/meeting/ask", { question: "hi" });
+  assert.deepEqual(calls, ["https://api/meeting/documents", "https://api/meeting/ask"]);
+});
+
+test("a path that merely starts with the same letters as a product, without the boundary slash, is rejected", async () => {
+  // The allowlist is a product-prefix gate, not a route enumerator - each product's own backend
+  // validates its specific routes. What it must still refuse is a look-alike prefix with no
+  // boundary ("/meetingroom/x" is not the meeting product just because it starts with "meeting").
+  const client = createAloAppApiClient({ serverName: "knowledge", apiBaseUrl: "https://api", accessToken: "A1", refreshToken: "R1", cacheDir: tempDir() });
+  for (const path of ["/meetingroom/documents", "/meetingx"]) {
+    await assert.rejects(client.call("GET", path), /Invalid aloApp product API path/);
+  }
+});
+
+test("an unrelated arbitrary path is still rejected after adding meeting to the allowlist", async () => {
+  const client = createAloAppApiClient({ serverName: "knowledge", apiBaseUrl: "https://api", accessToken: "A1", refreshToken: "R1", cacheDir: tempDir() });
+  for (const path of ["/evil", "/../etc/passwd", "/stripe/webhooks", "https://other-origin/meeting/documents"]) {
+    await assert.rejects(client.call("GET", path), /Invalid aloApp product API path/);
+  }
+});
+
+
 function tempDir() {
   return mkdtempSync(join(tmpdir(), "aloapp-client-test-"));
 }
