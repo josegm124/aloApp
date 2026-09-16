@@ -482,8 +482,11 @@ class PlatformStackTest {
      * those three: ask/ingest keep the full index-management + document permission set (they
      * create/search the index), while delete is a separate, narrower principal statement with only
      * aoss:ReadDocument/aoss:WriteDocument on the index - no CreateIndex/DeleteIndex/UpdateIndex
-     * (delete's only OpenSearch call is POST /{index}/_delete_by_query, never index management) and
-     * no collection-level rule at all.
+     * (delete's only OpenSearch call is POST /{index}/_delete_by_query, never index management).
+     * NEITHER principal group has a collection-level rule - confirmed live that a collection-level
+     * rule coexisting with an index-level rule on the same principal produced a blanket 403 on
+     * every index-scoped call (PUT /{index}, _bulk), even though the index-level rule alone already
+     * granted the exact permission being exercised.
      */
     @Test
     @SuppressWarnings("unchecked")
@@ -528,7 +531,10 @@ class PlatformStackTest {
         String askIngestGroup = policyJson.substring(0, secondGroupStart);
         String deleteGroup = policyJson.substring(secondGroupStart);
 
-        assertThat(askIngestGroup).contains("\"ResourceType\":\"collection\"").contains("aoss:CreateIndex");
+        assertThat(askIngestGroup)
+                .as("ask/ingest keep the full index-management set but no collection-level rule")
+                .doesNotContain("\"ResourceType\":\"collection\"")
+                .contains("aoss:CreateIndex");
         assertThat(deleteGroup)
                 .as("delete's rule group must be index-only, least-privilege")
                 .doesNotContain("\"ResourceType\":\"collection\"")

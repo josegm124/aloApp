@@ -33,8 +33,15 @@ public class FunctionUrlEmbeddingProvider implements EmbeddingProvider {
     }
 
     FunctionUrlEmbeddingProvider(String functionUrl, String region, AwsCredentialsProvider credentialsProvider) {
-        this.functionUrl = URI.create(functionUrl);
+        // embedding-service/app/main.py defines its route at POST /embed, not the Function URL's
+        // bare root - confirmed live: every call was reaching the app (past the IAM/SigV4 layer)
+        // but getting FastAPI's own 404 {"detail":"Not Found"} until this path was appended.
+        this.functionUrl = URI.create(trimTrailingSlash(functionUrl) + "/embed");
         this.httpClient = new SigV4HttpClient(region, credentialsProvider);
+    }
+
+    private static String trimTrailingSlash(String url) {
+        return url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
     }
 
     @Override

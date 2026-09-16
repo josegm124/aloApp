@@ -613,8 +613,19 @@ public class PlatformStack extends Stack {
         // hardcoded into business logic (EnvUsageLimitProvider fails fast if this were unset).
         meetingEnv.put("MEETING_MONTHLY_REQUEST_LIMIT", "200");
 
+        // meetingAskFn stays at 30s even though a cold MeetingEmbeddingFunction can take up to ~90s
+        // to init: API Gateway's Lambda-proxy integration has a hard, non-configurable 29s timeout
+        // (confirmed via AWS docs, not something a Lambda-side timeout setting can raise), so
+        // raising this past API Gateway's own ceiling would only let the Lambda keep running with
+        // no caller left to receive the result. In practice the embedding container is shared by
+        // ask and ingest, so a prior ingest call (which has no such ceiling - see below) keeps it
+        // warm for subsequent ask calls; a cold-start ask before any ingest can still time out at
+        // the API Gateway layer - see EPCC_PLAN.md's Stage 3 notes for the tracked follow-up.
         Function meetingAskFn = meetingLambda("MeetingAskFunction", "MeetingAskLambdaHandler", meetingEnv, 30, 512);
-        Function meetingIngestFn = meetingLambda("MeetingIngestFunction", "MeetingIngestS3EventLambdaHandler", meetingEnv, 60, 1024);
+        // 60s -> 120s: ingest is S3-event-triggered (async, no API Gateway integration, so no 29s
+        // ceiling) and needs room for a cold MeetingEmbeddingFunction call (up to ~90s) plus its own
+        // extraction/chunking/DynamoDB work.
+        Function meetingIngestFn = meetingLambda("MeetingIngestFunction", "MeetingIngestS3EventLambdaHandler", meetingEnv, 120, 1024);
         Function meetingRequestUploadFn = meetingLambda("MeetingRequestUploadFunction", "MeetingRequestUploadLambdaHandler", meetingEnv, 15, 512);
         Function meetingListDocumentsFn = meetingLambda("MeetingListDocumentsFunction", "MeetingListDocumentsLambdaHandler", meetingEnv, 15, 512);
         Function meetingDocumentStatusFn = meetingLambda("MeetingDocumentStatusFunction", "MeetingDocumentStatusLambdaHandler", meetingEnv, 15, 512);
@@ -660,12 +671,27 @@ public class PlatformStack extends Stack {
                                         "../../services/embedding-service", AssetImageCodeProps.builder().file("Dockerfile.lambda").build()))
                         .architecture(Architecture.X86_64)
                         .memorySize(3008)
-                        .timeout(Duration.seconds(30))
+                        // 30s was too short for its own cold start - confirmed live via CloudWatch:
+                        // the Lambda Web Adapter extension missed the platform's fixed 10s
+                        // extension-ready window while sentence-transformers was still loading the
+                        // baked-in model, Lambda retried init during the first invoke, and THAT
+                        // attempt then hit this very 30s function timeout ("Status: timeout" at
+                        // exactly 30000ms). 90s only affects cold starts - a warm container (the
+                        // common case) responds in well under a second either way.
+                        .timeout(Duration.seconds(90))
                         .build();
         FunctionUrl meetingEmbeddingFunctionUrl =
                 meetingEmbeddingFn.addFunctionUrl(FunctionUrlOptions.builder().authType(FunctionUrlAuthType.AWS_IAM).build());
+        // grantInvokeUrl() only grants lambda:InvokeFunctionUrl. As of an AWS platform change
+        // (October 2025), invoking a Function URL with AuthType=AWS_IAM also requires the caller to
+        // hold plain lambda:InvokeFunction on the same function - confirmed live: every ask/ingest
+        // call to this Function URL was rejected with a 403 at AWS's own edge (the target Lambda's
+        // CloudWatch log group never existed - rejected before invocation) until this second action
+        // was added. See https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html.
         meetingEmbeddingFn.grantInvokeUrl(meetingAskFn);
         meetingEmbeddingFn.grantInvokeUrl(meetingIngestFn);
+        meetingEmbeddingFn.grantInvoke(meetingAskFn);
+        meetingEmbeddingFn.grantInvoke(meetingIngestFn);
         meetingAskFn.addEnvironment("EMBEDDING_FUNCTION_URL", meetingEmbeddingFunctionUrl.getUrl());
         meetingIngestFn.addEnvironment("EMBEDDING_FUNCTION_URL", meetingEmbeddingFunctionUrl.getUrl());
 
@@ -711,23 +737,25 @@ public class PlatformStack extends Stack {
         // Data access policy: only the three Lambdas that actually touch OpenSearch
         // (OpenSearchServerlessVectorIndexRepository) are named as principals - same
         // least-privilege discipline as every DynamoDB/S3 grant above. Ask/ingest get the full
-        // index-management + document set (they create/search the index). Delete gets a narrower
-        // SECOND principal statement: DeleteDocumentUseCase.vectorIndex.deleteByDocument() only
-        // ever issues POST /{index}/_delete_by_query (see OpenSearchServerlessVectorIndexRepository)
-        // - a pure document-plane mutation, never index management (no ensureIndexExists() call on
-        // this path) and never a collection-level operation - so delete's principal is granted
-        // aoss:ReadDocument + aoss:WriteDocument on the index only, no Create/Delete/UpdateIndex,
-        // no collection-level rule at all.
+        // index-management + document set (they create/search the index) but, like delete, NO
+        // collection-level rule: every call this repository makes (_bulk, _search,
+        // _delete_by_query, PUT /{index}) is an index-scoped operation, never a genuine
+        // collection-level one (CreateCollectionItems et al. model collection *metadata* changes,
+        // e.g. via the control plane - not what any of these do) - confirmed live: a collection-
+        // level rule on ask/ingest's principal coexisting with their index-level rule produced a
+        // blanket 403 on both PUT /{index} and _bulk despite the index-level rule alone already
+        // granting aoss:CreateIndex/aoss:WriteDocument, while delete's principal (index-level only,
+        // no collection-level rule, otherwise identical setup) authenticated and authorized fine.
+        // Delete gets a narrower SECOND principal statement: DeleteDocumentUseCase.vectorIndex.
+        // deleteByDocument() only ever issues POST /{index}/_delete_by_query, a pure document-plane
+        // mutation, never index management - so delete's principal is granted aoss:ReadDocument +
+        // aoss:WriteDocument only, no Create/Delete/UpdateIndex.
         CfnAccessPolicy meetingDataAccessPolicy =
                 CfnAccessPolicy.Builder.create(this, "MeetingOpenSearchDataAccessPolicy")
                         .name("aloapp-meeting-data-access")
                         .type("data")
                         .policy(
-                                "[{\"Rules\":[{\"ResourceType\":\"collection\",\"Resource\":[\"collection/"
-                                        + meetingCollectionName
-                                        + "\"],\"Permission\":[\"aoss:CreateCollectionItems\",\"aoss:DeleteCollectionItems\","
-                                        + "\"aoss:UpdateCollectionItems\",\"aoss:DescribeCollectionItems\"]},"
-                                        + "{\"ResourceType\":\"index\",\"Resource\":[\"index/"
+                                "[{\"Rules\":[{\"ResourceType\":\"index\",\"Resource\":[\"index/"
                                         + meetingCollectionName
                                         + "/*\"],\"Permission\":[\"aoss:CreateIndex\",\"aoss:DeleteIndex\",\"aoss:UpdateIndex\","
                                         + "\"aoss:DescribeIndex\",\"aoss:ReadDocument\",\"aoss:WriteDocument\"]}],"
@@ -746,15 +774,22 @@ public class PlatformStack extends Stack {
         meetingDataAccessPolicy.addDependency(meetingCollection);
 
         // Data access policy grants the OpenSearch-side permission; the calling Lambda's own IAM
-        // role separately needs the standard aoss:APIAccessAll action on the collection - both
-        // are required (OpenSearch Serverless checks them independently). aoss:APIAccessAll is the
-        // only IAM action AOSS defines for reaching its data plane at all (a coarse "can talk to
-        // AOSS" gate, not itself a least-privilege lever) - the actual scoping happens in the data
-        // access policy above.
+        // role separately needs BOTH aoss:APIAccessAll AND aoss:DashboardsAccessAll on the
+        // collection - both are required together per AWS's own docs ("If a principal doesn't have
+        // both of these IAM permissions, they will receive 403 errors when attempting to send
+        // requests to the collection", https://docs.aws.amazon.com/opensearch-service/latest/
+        // developerguide/serverless-data-access.html). Confirmed live: with only APIAccessAll
+        // granted, ensureIndexExists()'s PUT /{index} and the subsequent bulk index both failed
+        // with a blanket 403 despite the data access policy already granting aoss:CreateIndex/
+        // aoss:WriteDocument on that exact index - DashboardsAccessAll's name is misleading (it
+        // sounds Dashboards-UI-specific) but AWS documents it as required for data-plane API access
+        // too, not just the Dashboards UI. Neither action is itself a least-privilege lever (AOSS
+        // defines no finer-grained alternative) - the actual scoping happens in the data access
+        // policy above.
         PolicyStatement meetingOpenSearchApiAccess =
                 PolicyStatement.Builder.create()
                         .effect(Effect.ALLOW)
-                        .actions(List.of("aoss:APIAccessAll"))
+                        .actions(List.of("aoss:APIAccessAll", "aoss:DashboardsAccessAll"))
                         .resources(List.of(meetingCollection.getAttrArn()))
                         .build();
         meetingAskFn.addToRolePolicy(meetingOpenSearchApiAccess);

@@ -72,7 +72,14 @@ public class OpenSearchServerlessVectorIndexRepository implements VectorIndexRep
             ndjson.append(meta).append('\n').append(toSourceJson(chunk)).append('\n');
         }
 
-        HttpResponse<String> response = httpClient.post(uri("/_bulk"), SIGNING_SERVICE_NAME, ndjson.toString());
+        // The index-scoped bulk endpoint (/{index}/_bulk), not the generic /_bulk - confirmed live:
+        // OpenSearch Serverless's access policy resource matching is path-based (index/aloapp-
+        // meeting/*), and rejected the generic /_bulk endpoint with a blanket 403 even though the
+        // exact same principal's data access policy already grants aoss:WriteDocument on that index
+        // - it could not attribute the write to a specific index resource from the NDJSON body
+        // alone. _index is still included per action below (harmless/redundant on this endpoint,
+        // and keeps the NDJSON shape unchanged if a future caller ever needs mixed-index bulk).
+        HttpResponse<String> response = httpClient.post(uri("/" + index + "/_bulk"), SIGNING_SERVICE_NAME, ndjson.toString());
         if (response.statusCode() != 200) {
             throw new OpenSearchException("Bulk index failed with " + response.statusCode() + ": " + response.body());
         }
@@ -149,7 +156,11 @@ public class OpenSearchServerlessVectorIndexRepository implements VectorIndexRep
         settings.put("index.knn", true);
         root.set("settings", settings);
 
-        HttpResponse<String> response = httpClient.post(uri("/" + index), SIGNING_SERVICE_NAME, root.toString());
+        // PUT, not post() - index creation is OpenSearch's PUT /{index} API. Using post() here
+        // silently 404'd (OpenSearch has no POST route at that path) and, because that failure was
+        // only ever logged as a WARN below rather than thrown, the index was never actually
+        // created - every subsequent write then failed too. See SigV4HttpClient.put()'s javadoc.
+        HttpResponse<String> response = httpClient.put(uri("/" + index), SIGNING_SERVICE_NAME, root.toString());
         // 400 with resource_already_exists_exception is expected on every cold start after the
         // first - PUT isn't naturally idempotent for index creation, and there's no separate
         // "does this index exist" call worth the extra round trip on the common path.

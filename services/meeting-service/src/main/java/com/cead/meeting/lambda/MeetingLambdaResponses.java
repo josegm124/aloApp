@@ -13,9 +13,13 @@ import com.cead.platform.response.UsageInfo;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** The standard SaaS envelope (F003 §8), same shape Mailchimp/Gmail already use - no providerUsage concept for Meeting. */
 final class MeetingLambdaResponses {
+
+    private static final Logger log = LoggerFactory.getLogger(MeetingLambdaResponses.class);
 
     private MeetingLambdaResponses() {}
 
@@ -61,6 +65,9 @@ final class MeetingLambdaResponses {
         if (e instanceof IllegalArgumentException) {
             return error(400, "VALIDATION_ERROR", e.getMessage(), null, execId);
         }
+        // §12/§16: log the type + message for operability - never the document/prompt content,
+        // which no exception in this codebase's Meeting call chain ever carries in its message.
+        log.error("stage=unhandled_exception executionId={} type={} message={}", execId, e.getClass().getName(), e.getMessage());
         return error(500, "INTERNAL_ERROR", "An unexpected error occurred.", null, execId);
     }
 
