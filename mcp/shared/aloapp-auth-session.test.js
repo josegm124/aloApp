@@ -107,6 +107,18 @@ test("missing file in an initialized namespace never replays bootstrap", () => {
   assert.throws(() => make(dir), AloAppAuthExpiredError);
 });
 
+for (const corrupt of ["{not valid json", "", "null", "42", '"a string"', "[]", "{}",
+  JSON.stringify({ version: 1, status: "active" }), // missing refreshToken
+  JSON.stringify({ version: 2, status: "active", refreshToken: "refresh1" }), // wrong version
+]) {
+  test("release hardening §5: a corrupt/malformed session cache fails closed into reauthentication, never a raw crash: " + JSON.stringify(corrupt), () => {
+    const dir = tempDir();
+    const session = make(dir);
+    writeFileSync(session.cachePath, corrupt, "utf8"); // Simulates disk corruption/external tampering.
+    assert.throws(() => make(dir), AloAppAuthExpiredError);
+  });
+}
+
 test("a new session identity accepts a fresh independent family after invalidation", () => {
   const dir = tempDir();
   make(dir).invalidate();
