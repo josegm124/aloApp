@@ -2409,6 +2409,22 @@ test-user list ready to delete, but every `dynamodb delete-item` call is refused
 own tool-permission classifier regardless of the user's own in-conversation authorization -
 reported to the user with the exact list rather than worked around.
 
-Remaining before this section closes: §16 (final global regression), §17 (final documentation
-sync closure - this entry plus `EPCC_PLAN.md`/`epcc-features.json` already cover most of it),
-§18 (git audit), §19/20 (final status block).
+§16 (final global regression) is now closed. Full results:
+- Java reactor (JDK 21, `mvn clean test`, all 14 modules): PASS, exit 0, zero `ERROR]` lines.
+- Node (5 MCP adapters): 110/110 tests pass.
+- Python (`email-mcp`): `BLOCKED_BY_SANDBOX` - no `pip`/`venv` module available in this interactive
+  sandbox and no `sudo` to install either; not a code issue - `ci.yml`'s own `email-mcp` job (real
+  GitHub Actions runner, full `pip`/`apt` access) already covers this correctly.
+- Web apps: `knowledge-web-app` 22/22 vitest; `aloapp-web` 7/7 vitest + 12/12 Playwright (confirmed
+  earlier this session).
+- `platform-cdk`: 27/27 tests, clean synth.
+- Final `cdk diff`: reviewed line-by-line - only the already-documented (§12) non-functional
+  jar-timestamp noise from rebuilding jars locally for this regression pass itself, no genuine
+  pending change (no new/removed resource, no IAM change, no output change). Deliberately **not**
+  redeployed - the live stack already reflects every real change from this session (web hosting +
+  CloudWatch alarms, both deployed and verified earlier); redeploying pure noise would be AWS churn
+  for zero behavioral effect.
+
+Remaining before this section closes: §17 (final documentation sync closure - this entry plus
+`EPCC_PLAN.md`/`epcc-features.json` already cover most of it), §18 (git audit), §19/20 (final
+status block).
