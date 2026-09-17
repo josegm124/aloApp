@@ -31,6 +31,19 @@ jobs:
       - name: Build and test the root reactor
         run: mvn -B clean verify
 
+      # platform-cdk's own tests also need web/aloapp-web's build output on disk (release
+      # hardening §3.3's WebAppDeployment construct - WEB_APP_DIST_PATH defaults to
+      # ../../web/aloapp-web/dist relative to infra/platform-cdk, synthesis fails without it) - a
+      # separate, parallel web-apps job below also builds this app, but GitHub Actions jobs don't
+      # share a filesystem, so that build is invisible here. Node setup is scoped to this step only
+      # (not the whole job) since nothing else in this job needs it.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build web/aloapp-web (platform-cdk test dependency)
+        working-directory: web/aloapp-web
+        run: npm install --legacy-peer-deps && npm run build
+
       # infra/platform-cdk is deliberately outside the root reactor (its own pom.xml, see that
       # pom's own description) - its tests reference the just-built service jars by relative path
       # (e.g. PlatformStackTest's default PLATFORM_LAMBDA_JAR_PATH), so this must run in the same
@@ -44,7 +57,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        dir: [mcp/mailchimp-mcp, mcp/lusha-mcp, mcp/gmail-mcp, mcp/shared]
+        dir: [mcp/mailchimp-mcp, mcp/lusha-mcp, mcp/gmail-mcp, mcp/knowledge-mcp, mcp/shared]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

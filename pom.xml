@@ -27,6 +27,16 @@
     <properties>
         <java.version>17</java.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <!-- Release hardening §12: the Reproducible Builds standard property, honored natively by
+             maven-jar-plugin/maven-shade-plugin (3.2.2+)/spring-boot-maven-plugin's repackage goal
+             - fixes every archive-entry and manifest timestamp to this value instead of the actual
+             build wall-clock time, which is what previously made two source-identical builds of the
+             same Lambda-packaged module produce byte-different -aws.jar files (different embedded
+             timestamps inside the merged META-INF/spring.factories and jar entries), showing up as
+             a spurious Code.S3Key diff on every `cdk diff` even with zero real code change. Bump
+             this value deliberately (not automatically, e.g. not maven.build.timestamp) only when a
+             new release truly should look different - not on every commit. -->
+        <project.build.outputTimestamp>2026-09-17T00:00:00Z</project.build.outputTimestamp>
         <springdoc.version>2.8.6</springdoc.version>
         <poi.version>5.4.1</poi.version>
         <mockwebserver.version>4.12.0</mockwebserver.version>
