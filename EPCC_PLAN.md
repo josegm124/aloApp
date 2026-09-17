@@ -1675,7 +1675,7 @@ S3_HANDOFF_STATUS = COMPLETE / FROZEN
 D5_HANDOFF_STATUS = COMPLETE / FROZEN / DEPLOYED 2026-09-15 AWS DEV / LIVE-VERIFIED
 ```
 
-## 22. Meeting Knowledge Assistant V1 — STAGE_2_STATUS = COMPLETE (deploy closed; E2E/Stage 3 not started) (2026-09-15)
+## 22. Meeting Knowledge Assistant V1 — MEETING_STATUS = COMPLETE / FROZEN (2026-09-17)
 
 Closes the assessment's own conclusion (§20's "no implementación ciega"): the pre-existing
 knowledge-backend/knowledge-retrieval-service is a single-tenant, no-auth demo over ONE fixed
@@ -1915,4 +1915,119 @@ STAGE_2_STATUS = COMPLETE
 MEETING_REAL_LLM_SMOKE = DEFERRED
 MEETING_DEV_E2E = NOT STARTED (Stage 3 - requires fresh authorization)
 MEETING_STATUS = NOT YET COMPLETE (blocks I/J remain: live E2E, 2 known pending fixes above, LLM smoke)
+```
+
+### Stage 3 — CLOSED: MEETING_STAGE_3 = COMPLETE / FROZEN (2026-09-17)
+
+Live AWS DEV E2E against the real deployed stack from Stage 2. Ingestion was **100% broken** at
+the start of this stage - every document upload reported success (DynamoDB `READY`,
+`chunkCount>0`) while nothing it referenced actually existed in OpenSearch - and retrieval/delete
+had never been live-tested at all before this stage. Full technical detail on the OpenSearch
+Serverless findings lives in `docs/knowledge/opensearch-serverless-aws-findings.md`; this section
+records the closure decisions and final verified state.
+
+**Real bugs found and fixed, in the order discovered** (each one uncovered only after fixing the
+previous one revealed a new failure underneath):
+1. Missing `lambda:InvokeFunction` IAM permission alongside `lambda:InvokeFunctionUrl` (a new AWS
+   platform requirement, ~October 2025) on the embedding Function URL caller roles.
+2. Timeouts too short for the embedding container's cold start (loading a ~1.1GB
+   sentence-transformers model) - tuned across `MeetingEmbeddingFunction`, `MeetingIngestFunction`,
+   and `SigV4HttpClient`. `MeetingAskFunction` deliberately stays at 30s - API Gateway's
+   Lambda-proxy integration has a hard, non-configurable 29s ceiling regardless of the Lambda's own
+   timeout, a permanent, documented limitation, not something fixable here.
+3. `FunctionUrlEmbeddingProvider` called the bare Function URL root instead of `/embed` (404).
+4. Bulk indexing posted to the generic `/_bulk` endpoint instead of the index-scoped
+   `/{index}/_bulk` - OpenSearch Serverless's access-policy resource matching is path-based and
+   could not attribute the write to a specific index resource from the NDJSON body alone (403).
+5. `ensureIndexExists()` sent `POST` instead of `PUT` for index creation - OpenSearch has no POST
+   route there, so this silently 404'd and was only ever logged as a WARN, never thrown; the index
+   was consequently never actually created.
+6. Missing `x-amz-content-sha256` signed header - required by OpenSearch Serverless's SigV4
+   validation, not auto-added by the generic `Aws4Signer` (unlike the S3-specific signer). This
+   was the root cause of the original, extended "OpenSearch 403" investigation from earlier in
+   Stage 3, confirmed via AWS's own troubleshooting doc.
+7. **The retrieval root cause**: `search()`'s filtered k-NN query used a sibling
+   `bool.must[knn]+bool.filter` shape (a valid post-filter on managed/non-serverless OpenSearch) -
+   AOSS silently returns `hits.total.value=0` for that exact shape instead of erroring. Fixed to
+   nest the filter inside the `knn` clause itself, the one shape AWS's own documentation shows
+   working.
+8. **The ingestion root cause** (the reason bugs 1-6 alone never actually fixed ingestion): a `200`
+   from `/_bulk` only means the *request* was accepted, not that any document inside it was
+   actually indexed - `index()` never inspected the response body's `errors` flag or per-item
+   results. The real per-item failure, masked this whole time: OpenSearch Serverless VECTORSEARCH
+   collections reject any bulk item that specifies a caller-supplied `_id` outright (confirmed
+   against AWS's own supported-operations reference). Fixed by letting OpenSearch generate `_id`
+   and persisting the application's own chunk id as a normal `_source` field instead; added
+   `requireNoBulkItemFailures` so any future per-item failure throws instead of silently
+   "succeeding."
+9. **The delete root cause**: `deleteByDocument()` used `/_delete_by_query`, which OpenSearch
+   Serverless does not support **at all** (every call returned 404 with an empty body, confirmed
+   absent from AWS's own complete operations reference - not a VECTORSEARCH-specific gap).
+   Rewritten as search-then-bulk-delete: look up the matching chunks' real OpenSearch `_id` values
+   (mandatory `userId`+`documentId` filter, never `documentId` alone - the same tenant-isolation
+   guarantee `search()` enforces), then bulk-delete exactly those.
+
+**Live verification, all real AWS calls, no mocks**:
+- Ingestion: PASS, confirmed via AOSS's own `SearchableDocuments`/`StorageUsedInS3` CloudWatch
+  metrics (not just DynamoDB/S3 state, which had been silently wrong the whole time).
+- Retrieval: PASS, real `/meeting/ask` calls.
+- Tenant isolation (§6, the mandatory gate): PASS, 4/4 cross-tenant combinations, zero leakage.
+- Delete (§7, "obligatorio porque fue un bug conocido"): PASS, confirmed via subsequent retrieval
+  showing the chunk genuinely gone, not just row absence in DynamoDB/S3; cross-tenant delete
+  attempts in both directions correctly rejected with 404 and no existence leak.
+- Knowledge MCP SaaS: PASS, a real MCP client over `StdioClientTransport` (preferred over
+  `InMemoryTransport` per instruction), spawning the actual `knowledge-mcp` process in `saas`
+  mode against the live API Gateway with real login-issued tokens.
+- Usage boundary (199/200/201): PASS, tested via controlled DynamoDB state (`put-item` only, never
+  200 real calls) - the 200th reservation succeeds (only failing later at the LLM boundary), the
+  201st is blocked immediately with `429 USAGE_LIMIT_EXCEEDED` and zero side effects on the
+  counter.
+- Usage rollover: PASS, but the originally-requested "UTC rollover" does not describe the current
+  system - `StripeSubscriptionUsagePeriodProvider` (F004A, pre-existing) anchors each user's usage
+  period to their own Stripe subscription's `currentPeriodEnd`, not a shared UTC calendar month.
+  Verified the real mechanism instead: a simulated subscription renewal starts a brand-new,
+  independent counter at 0 while the prior (exhausted) period's row remains untouched.
+- Security review: PASS - S3 public access blocked + AES256 encrypted; embedding Function URL
+  `AuthType=AWS_IAM` (no public/unauthenticated access); delete role least-privilege (scoped
+  resource ARNs, narrower OpenSearch grant than ask/ingest, no bare wildcards anywhere); `userId`
+  sourced exclusively from the Lambda Authorizer context in every one of the 6 handlers, never
+  client-suppliable input; the Anthropic placeholder secret's `LastChangedDate` confirmed
+  unchanged throughout all of Stage 3; every log statement in `common-meeting`/`meeting-service`
+  audited - never logs document content, prompts, JWTs, or secrets.
+- Final regression: full reactor `mvn clean test` (15 modules) `BUILD SUCCESS`; `common-meeting`
+  51/51, `meeting-service` 22/22, `platform-cdk` 19/19; `knowledge-mcp` Node tests 10/10; `cdk
+  synth` clean; final `cdk diff` showed only non-functional jar-timestamp noise (byte-verified
+  identical to the live deployed code except a build-metadata comment), so no redeploy was needed
+  for the closure commit.
+
+**Known, accepted gaps carried forward as release-hardening debt, not blocking this closure**:
+`AuditRecord` (shared platform-wide with Mailchimp/Lusha, not Meeting-specific) has no
+`errorCode`/`duration` fields - only `userId`/`executionId`/`product`/`action`/`success`/
+`occurredAt`. Root `README.md`'s domain table and `CLAUDE.md` do not mention
+`common-meeting`/`services/meeting-service` at all (they only describe the older, unrelated
+single-tenant `knowledge-backend`/`knowledge-retrieval-service`/`knowledge-web-app` demo under
+"Meeting Knowledge Assistant") - a pre-existing onboarding-docs gap, not touched this session since
+it falls outside Stage 3's actual closure scope.
+
+`MEETING_REAL_LLM_SMOKE = DEFERRED_PENDING_ANTHROPIC_DEV_KEY` - the placeholder secret was never
+read, written, or requested in chat at any point across Stage 2 or Stage 3.
+
+```
+MEETING_INGESTION = PASS
+MEETING_RETRIEVAL = PASS
+MEETING_TENANT_ISOLATION = PASS
+MEETING_DELETE = PASS
+MEETING_DELETE_OPENSEARCH = PASS
+MEETING_DELETE_TENANT_ISOLATION = PASS
+MEETING_MCP_SAAS = PASS
+MEETING_USAGE_LIMIT_200 = PASS
+MEETING_USAGE_ROLLOVER = PASS
+MEETING_AUDIT = PARTIAL (errorCode/duration missing - preexisting shared-platform gap, deferred)
+MEETING_SECURITY = PASS
+MEETING_FINAL_REGRESSION = PASS
+MEETING_REAL_LLM_SMOKE = DEFERRED_PENDING_ANTHROPIC_DEV_KEY
+
+MEETING_STAGE_3_BACKEND = COMPLETE / FROZEN
+MEETING_STAGE_3 = COMPLETE / FROZEN
+MEETING_STATUS = COMPLETE / FROZEN
 ```

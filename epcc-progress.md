@@ -2239,3 +2239,154 @@ User to retry registering in `aloapp-web` - should now work end to end. Same rem
 Session 14 (visual verification already partially done by the user finding this bug; frontend
 deployment target; open-redirect hardening; the reactivation-after-cancellation gap flagged
 earlier).
+
+---
+
+## Session 16: Meeting Stage 2 closure + Stage 3 live AWS DEV E2E - MEETING_STATUS = COMPLETE / FROZEN (2026-09-16/17)
+
+### Summary
+Closed Stage 2 (deploy verified live-matching expected state, final relevant tests registered,
+`MEETING_REAL_LLM_SMOKE = DEFERRED` recorded without touching the placeholder secret), then ran
+the full Stage 3 live E2E mega-directive against the real deployed AWS DEV stack. Ingestion was
+**100% broken** at the start of Stage 3 - every upload reported success (`READY`,
+`chunkCount>0`) while nothing it referenced actually existed in OpenSearch - and retrieval/delete
+had never been live-tested at all. Closed with all of ingestion, retrieval, tenant isolation,
+delete, MCP SaaS, usage boundary/rollover, security, and final regression verified PASS.
+
+### The bug chain (9 real, live-confirmed root causes, in discovery order)
+1. Missing `lambda:InvokeFunction` IAM permission alongside `lambda:InvokeFunctionUrl` on the
+   embedding Function URL caller roles (new AWS platform requirement, ~Oct 2025).
+2. Timeouts too short for the embedding container's ~90s cold start - tuned across
+   `MeetingEmbeddingFunction`/`MeetingIngestFunction`/`SigV4HttpClient`. `MeetingAskFunction`
+   deliberately stays at 30s (API Gateway's 29s integration ceiling is a hard, permanent limit).
+3. `FunctionUrlEmbeddingProvider` called the bare Function URL root instead of `/embed`.
+4. Bulk indexing used the generic `/_bulk` instead of the index-scoped `/{index}/_bulk` (AOSS's
+   access-policy resource matching is path-based).
+5. `ensureIndexExists()` sent POST instead of PUT for index creation (silent 404, only ever
+   logged as WARN, never thrown).
+6. Missing `x-amz-content-sha256` signed header (AOSS-specific SigV4 requirement, not auto-added
+   by the generic `Aws4Signer`) - root cause of the extended earlier "OpenSearch 403"
+   investigation this same stage.
+7. **Retrieval root cause**: the filtered k-NN query used a sibling `bool.must[knn]+bool.filter`
+   shape (valid on managed OpenSearch) - AOSS silently returns 0 hits for that shape instead of
+   erroring. Fixed to nest the filter inside `knn` itself, per AWS's own worked example.
+8. **Ingestion root cause** (why 1-6 alone never actually fixed it): a 200 from `/_bulk` only
+   means the request was accepted, not that any document was indexed - never checked the
+   response body's `errors`/per-item results. Real cause: AOSS VECTORSEARCH collections reject
+   any bulk item with a caller-supplied `_id` (confirmed against AWS's own supported-operations
+   reference). Fixed by letting OpenSearch generate `_id`, persisting chunkId as a normal
+   `_source` field instead; added `requireNoBulkItemFailures`.
+9. **Delete root cause**: `_delete_by_query` is not supported by OpenSearch Serverless at all
+   (404, empty body - confirmed absent from AWS's complete operations reference). Rewritten as
+   search (mandatory `userId`+`documentId` filter) then bulk-delete by the real `_id`s found.
+
+Full technical writeup: `docs/knowledge/opensearch-serverless-aws-findings.md`.
+
+### How each root cause was actually found (methodology worth keeping)
+Bugs 1-6 came from live CloudWatch log inspection plus targeted AWS doc lookups. Bug 7 (the
+retrieval root cause) surfaced after the user's own scoped diagnostic protocol (capture the exact
+`x-aoss-response-hint`, re-verify the live data access policy/IAM, run a trivial-index test to
+isolate auth-vs-mapping) ruled out schema/IAM causes, then a fresh AWS-doc fetch of
+`serverless-vector-search.html`'s "Filtered search" section showed the one working query shape.
+Bug 8 (the real ingestion root cause) was found via **read-only AOSS CloudWatch metrics**
+(`SearchableDocuments`/`StorageUsedInS3` staying at exactly 0 despite `IngestionRequestSuccess`
+counting real requests) - proof the write path itself was silently failing, which a
+minimal-logging diagnostic deploy then confirmed with the exact `illegal_argument_exception`.
+Bug 9 was found the same way: a live delete attempt returned a 404 with an empty body, verified
+against AWS's official `serverless-genref.html` operations table before attempting any fix.
+
+### Live verification results
+- `MEETING_INGESTION = PASS` - confirmed via AOSS's own `SearchableDocuments`/`StorageUsedInS3`
+  metrics, not just DynamoDB/S3 state (which had been silently wrong throughout).
+- `MEETING_RETRIEVAL = PASS` - real `/meeting/ask` calls.
+- `MEETING_TENANT_ISOLATION = PASS` - 4/4 cross-tenant combinations, zero leakage.
+- `MEETING_DELETE = PASS` / `MEETING_DELETE_OPENSEARCH = PASS` - confirmed via subsequent
+  retrieval showing the chunk genuinely gone (not just DynamoDB/S3 row absence, per explicit
+  instruction not to consider delete PASS on DB state alone).
+- `MEETING_DELETE_TENANT_ISOLATION = PASS` - cross-tenant delete rejected both directions, 404,
+  no existence leak.
+- `MEETING_MCP_SAAS = PASS` - a real MCP client over `StdioClientTransport` (preferred over
+  `InMemoryTransport`), spawning the actual `knowledge-mcp` process in `saas` mode against the
+  live API Gateway with real tokens.
+- `MEETING_USAGE_LIMIT_200 = PASS` - 199->200 succeeds (only failing later at the LLM boundary),
+  200->201 blocked with `429 USAGE_LIMIT_EXCEEDED`, zero counter side effects - tested via
+  controlled DynamoDB `put-item` state, never 200 real calls.
+- `MEETING_USAGE_ROLLOVER = PASS`, scope corrected: the system does not use UTC rollover -
+  `StripeSubscriptionUsagePeriodProvider` (F004A, pre-existing) anchors each user's period to
+  their own Stripe subscription's `currentPeriodEnd`. Verified the real mechanism instead - a
+  simulated renewal starts a fresh, independent counter while the old exhausted period stays
+  untouched.
+- `MEETING_SECURITY = PASS` - S3 public access blocked + AES256 encrypted; embedding Function URL
+  `AuthType=AWS_IAM`; delete role least-privilege (scoped ARNs, narrower OpenSearch grant, no bare
+  wildcards); `userId` sourced exclusively from the Authorizer context in every handler; Anthropic
+  placeholder secret's `LastChangedDate` confirmed unchanged throughout; every log statement
+  audited - never document content/prompts/JWTs/secrets.
+- `MEETING_FINAL_REGRESSION = PASS` - full reactor `mvn clean test` (15 modules) `BUILD SUCCESS`;
+  `common-meeting` 51/51, `meeting-service` 22/22, `platform-cdk` 19/19; `knowledge-mcp` Node
+  tests 10/10; `cdk synth` clean; final `cdk diff` was non-functional jar-timestamp noise only
+  (byte-verified), no redeploy needed for the closure commit. `embedding-service` has no Python
+  test suite at all (confirmed, not built as one - not a regression, just never existed).
+- `MEETING_REAL_LLM_SMOKE = DEFERRED_PENDING_ANTHROPIC_DEV_KEY` - placeholder secret never
+  touched (read, written, or requested) at any point.
+
+### Deploy/build operational notes worth keeping
+- A reactor-wide `mvn clean test` (needed to unblock `platform-cdk`'s own test suite, which stages
+  every product's Lambda jar) wipes every service's packaged jar, requiring a full
+  `mvn -pl <service> clean install -DskipTests` rebuild per affected service before the next
+  `cdk diff`/`deploy` - this repeatedly produced a broader-than-Meeting diff limited to a single
+  non-functional `META-INF/spring.factories` build-timestamp comment (byte-verified identical
+  against the live deployed code four separate times this session, across different services).
+- One rebuild cycle produced a genuinely oversized jar (209MB vs. the correct ~105MB) from
+  double-shading caused by a stale `target/` directory from an interrupted prior build - root
+  cause confirmed, fixed by `mvn clean install` instead of a bare `install` for that module.
+- This sandbox enforces a low-capacity **write quota on `/tmp`** independent of the tmpfs's
+  reported free space (`cp`/`cdk` writes failed with `EDQUOT`/"Unknown system error -122" well
+  before `df` showed the mount full) - worked around by setting `TMPDIR` to a path under the home
+  directory for every `mvn test`/`cdk synth`/`cdk diff`/`cdk deploy` call touching
+  `platform-cdk`/JSII asset staging.
+- `STRIPE_PRICE_MAILCHIMP`/`_LUSHA`/`_GMAIL`/`_MEETING`/`_FULL_BUNDLE` must be exported in every
+  shell before `cdk diff`/`deploy` (already documented in `infra/platform-cdk/README.md`) - a
+  fresh shell without them makes every Stripe Lambda's price env vars diff to empty strings, a
+  destructive-looking but actually-just-missing-local-env diff that must never be deployed as-is.
+
+### Known gaps, not blocking this closure
+`AuditRecord` (shared platform-wide, not Meeting-specific) has no `errorCode`/`duration` fields -
+release-hardening debt, tracked, not opened as a refactor this session. Root `README.md`/
+`CLAUDE.md` don't mention `common-meeting`/`services/meeting-service` at all (only the older,
+unrelated single-tenant `knowledge-*` demo under "Meeting Knowledge Assistant") - a pre-existing
+onboarding-docs gap, out of this session's actual closure scope, not touched.
+
+```
+MEETING_INGESTION = PASS
+MEETING_RETRIEVAL = PASS
+MEETING_TENANT_ISOLATION = PASS
+MEETING_DELETE = PASS
+MEETING_DELETE_OPENSEARCH = PASS
+MEETING_DELETE_TENANT_ISOLATION = PASS
+MEETING_MCP_SAAS = PASS
+MEETING_USAGE_LIMIT_200 = PASS
+MEETING_USAGE_ROLLOVER = PASS
+MEETING_AUDIT = PARTIAL (errorCode/duration missing - preexisting shared-platform gap)
+MEETING_SECURITY = PASS
+MEETING_FINAL_REGRESSION = PASS
+MEETING_REAL_LLM_SMOKE = DEFERRED_PENDING_ANTHROPIC_DEV_KEY
+
+MEETING_STAGE_3_BACKEND = COMPLETE / FROZEN
+MEETING_STAGE_3 = COMPLETE / FROZEN
+MEETING_STATUS = COMPLETE / FROZEN
+
+MAILCHIMP = COMPLETE / FROZEN
+LUSHA = COMPLETE / FROZEN
+GMAIL = COMPLETE / FROZEN
+MEETING = COMPLETE / FROZEN
+STRIPE = COMPLETE / FROZEN
+NEXT_STAGE = RELEASE_HARDENING
+```
+
+### Next Session
+Release hardening across all five closed products: the two known-gap items above
+(`AuditRecord` errorCode/duration, onboarding-docs coverage for `common-meeting`/
+`meeting-service`), `MEETING_REAL_LLM_SMOKE` whenever a safe Anthropic DEV credential is
+available, the already-documented `returnUrl`/`successUrl`/`cancelUrl` open-redirect gap, visual
+verification of `aloapp-web` in a real browser, and choosing/executing a deployment target for
+the frontend.
