@@ -2425,6 +2425,16 @@ reported to the user with the exact list rather than worked around.
   CloudWatch alarms, both deployed and verified earlier); redeploying pure noise would be AWS churn
   for zero behavioral effect.
 
-Remaining before this section closes: §17 (final documentation sync closure - this entry plus
-`EPCC_PLAN.md`/`epcc-features.json` already cover most of it), §18 (git audit), §19/20 (final
-status block).
+§17 (final documentation sync), §18 (git audit - 10 logical commits, `stash@{0}` untouched,
+working tree clean except the same pre-existing untracked artifacts), and §19/20 (final status
+block) are all closed - see `EPCC_PLAN.md`'s new "Final status" section for the exact rollup.
+
+```
+RELEASE_HARDENING = COMPLETE / FROZEN
+```
+
+One exception, clearly flagged rather than silently glossed over: `DEV_CLEANUP =
+PENDING_USER_ACTION` - 22 throwaway test users fully surveyed and classified, but every
+`dynamodb delete-item` call is refused by the harness's own tool-permission classifier regardless
+of the user's own in-conversation authorization. Not a code, design, or missing-credential gap -
+handed off to the user directly with the exact classification and userId list.

@@ -2041,7 +2041,7 @@ MEETING_STATUS = COMPLETE / FROZEN
 work added `errorCode`/`durationMs` to `AuditRecord` platform-wide, closing this exact gap. See §23
 §1. `MEETING_AUDIT = PASS` as of that work.
 
-## 23. Release Hardening — RELEASE_HARDENING = IN_PROGRESS (started 2026-09-17)
+## 23. Release Hardening — RELEASE_HARDENING = COMPLETE / FROZEN (2026-09-17)
 
 Sits on top of every stage above (F001-F005, Stage 1-4, Block C, Web V1, Meeting V1), all already
 COMPLETE/FROZEN - this section hardens what exists rather than adding product scope. No functional
@@ -2255,4 +2255,57 @@ MAILCHIMP_REAL_PROVIDER = DEFERRED_TO_PRODUCTION_ACCEPTANCE
 LUSHA_REAL_PROVIDER = DEFERRED_TO_PRODUCTION_ACCEPTANCE
 GMAIL_REAL_PROVIDER = DEFERRED_TO_PRODUCTION_ACCEPTANCE
 MEETING_REAL_LLM_SMOKE = DEFERRED_PENDING_ANTHROPIC_DEV_KEY
+```
+
+**§16 Final global regression — see `epcc-progress.md`/`epcc-features.json`'s `_releaseHardening`
+key for the full per-layer breakdown** (Java 14/14 modules PASS, Node 110/110 PASS, web apps 29/29
+unit + 12/12 Playwright PASS, platform-cdk 27/27 + clean synth PASS, Python `BLOCKED_BY_SANDBOX` -
+not a code issue, `ci.yml`'s real-runner job already covers it, final `cdk diff` reviewed and
+confirmed noise-only, deliberately not redeployed).
+
+**§17 Final documentation sync — see this section's own §1-14 write-ups above, plus
+`web/aloapp-web/README.md`** (fixed two stale claims: the open-redirect note, closed in §2; "not
+yet deployed anywhere", deployed in §3.3).
+
+**§18 Git audit — GIT_AUDIT = PASS.** 10 logical commits this session, one per hardening area,
+none mixed with each other or with `stash@{0}` (confirmed untouched throughout -
+`git stash list` still shows exactly the same single pre-existing entry from before this session
+started). Working tree clean except the same known pre-existing untracked artifacts
+(`.agents/`, `.claude/`, `.junie/`, `services/embedding-service/app/__pycache__/`,
+`skills-lock.json`) present at session start.
+
+## Final status (2026-09-17)
+
+```
+AUDIT_HARDENING = PASS
+STRIPE_OPEN_REDIRECT = PASS
+WEB_V1_STATUS = COMPLETE / FROZEN
+AUTH_SESSION_HARDENING = PASS
+USAGE_HARDENING = PASS
+OBSERVABILITY = PASS
+SECURITY_REVIEW = PASS
+FAILURE_HANDLING = PASS
+COST_REVIEW = PASS
+DEV_CLEANUP = PENDING_USER_ACTION
+CI_PIPELINE = PASS
+REPRODUCIBLE_BUILD = DOCUMENTED_DEBT
+DEPLOYMENT_RUNBOOK = PASS
+FINAL_GLOBAL_REGRESSION = PASS
+
+STAGE_1 = COMPLETE / FROZEN
+STAGE_2 = COMPLETE / FROZEN
+STAGE_3 = COMPLETE / FROZEN
+STAGE_4 = COMPLETE / FROZEN
+MAILCHIMP = COMPLETE / FROZEN
+LUSHA = COMPLETE / FROZEN
+GMAIL = COMPLETE / FROZEN
+MEETING = COMPLETE / FROZEN
+STRIPE = COMPLETE / FROZEN
+WEB_V1 = COMPLETE / FROZEN
+RELEASE_HARDENING = COMPLETE / FROZEN (DEV_CLEANUP the sole exception - blocked by the harness's
+  own tool-permission classifier, not by code, design, or a missing real-provider credential; see
+  §11 above for the full classification and exact userId list handed off to the user)
+V1_TECHNICAL_STATUS = COMPLETE / FROZEN
+PRODUCTION_ACCEPTANCE_READY = YES
+REAL_PROVIDER_VALIDATION = DEFERRED_TO_PRODUCTION_ACCEPTANCE
 ```

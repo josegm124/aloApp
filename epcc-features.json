@@ -803,7 +803,7 @@
     "notYetDone": "MEETING_REAL_LLM_SMOKE whenever a safe Anthropic DEV credential becomes available (explicitly deferred, not attempted). The two documentation gaps above, if ever prioritized."
   },
   "_releaseHardening": {
-    "status": "IN_PROGRESS",
+    "status": "COMPLETE_FROZEN",
     "planReference": "EPCC_PLAN.md#23-release-hardening--release_hardening--in_progress-started-2026-09-17",
     "scope": "Hardens every already-COMPLETE/FROZEN stage/product (F001-F005, Stage 1-4, Block C, Web V1, Meeting V1) - no new product functionality except where a review found a real bug.",
     "closedSections": {
@@ -823,6 +823,6 @@
       "14_productionConfigChecklist": "Prepared, never executed - every real-provider/credential/config item still needed for production, each explicitly PENDING_PRODUCTION_ACCEPTANCE, documented in EPCC_PLAN.md §23.",
       "16_finalGlobalRegression": "PASS - Java reactor (JDK 21, 14 modules, mvn clean test) exit 0, zero ERROR lines. Node 110/110 across 5 MCP adapters. Python (email-mcp) BLOCKED_BY_SANDBOX - no pip/venv available, no sudo to install either; not a code issue, ci.yml's own real-runner job already covers it. Web apps 29/29 unit + 12/12 Playwright. platform-cdk 27/27 + clean synth. Final cdk diff reviewed line-by-line and confirmed noise-only (only the already-documented §12 jar-timestamp artifact, no new/removed resource, no IAM change, no output change) - deliberately not redeployed since nothing real changed since the last deploy; redeploying pure noise would be AWS churn for zero behavioral effect."
     },
-    "notYetDone": "§17 final documentation sync closure, §18 git audit, §19/20 final status block. §11 dev cleanup remains PENDING_USER_ACTION."
+    "notYetDone": "Nothing - §17/§18/§19/§20 all closed, final status block recorded in EPCC_PLAN.md. §11 dev cleanup remains PENDING_USER_ACTION (blocked by the harness's own tool-permission classifier, not by code/design/a missing real-provider credential) - the sole exception to RELEASE_HARDENING=COMPLETE/FROZEN."
   }
 }
