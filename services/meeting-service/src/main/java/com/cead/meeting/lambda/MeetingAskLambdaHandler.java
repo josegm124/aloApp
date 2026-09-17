@@ -9,11 +9,12 @@ import com.cead.meeting.application.query.AskMeetingQuestionUseCase;
 import com.cead.platform.application.entitlement.EntitlementChecker;
 import com.cead.platform.application.usage.UsageCheckResult;
 import com.cead.platform.application.usage.UsageChecker;
-import com.cead.platform.domain.audit.AuditRecord;
 import com.cead.platform.domain.audit.AuditRepository;
+import com.cead.platform.domain.audit.LambdaAudit;
 import com.cead.platform.domain.user.UserId;
 import com.cead.platform.response.UsageInfo;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -57,9 +58,11 @@ public class MeetingAskLambdaHandler implements RequestHandler<APIGatewayProxyRe
 
     @Override
     public APIGatewayProxyResponseEvent handleRequest(APIGatewayProxyRequestEvent event, Context context) {
+        Instant startedAt = clock.instant();
         String userIdValue = null;
         String executionId = "exec_" + UUID.randomUUID();
         boolean success = false;
+        String errorCode = null;
         UsageCheckResult usage = null;
         try {
             userIdValue = MeetingAuthorizerContext.userId(event);
@@ -74,15 +77,17 @@ public class MeetingAskLambdaHandler implements RequestHandler<APIGatewayProxyRe
             List<String> warnings = usage.warning() ? List.of("USAGE_LIMIT_LOW") : List.of();
             return MeetingLambdaResponses.success(MeetingAskLambdaData.from(result), UsageInfo.from(usage), warnings, executionId);
         } catch (RuntimeException e) {
+            errorCode = MeetingLambdaResponses.errorCodeFor(e);
             return MeetingLambdaResponses.mapException(e, executionId);
         } catch (Exception e) {
+            errorCode = MeetingLambdaResponses.errorCodeFor(new MalformedRequestException(e));
             return MeetingLambdaResponses.mapException(new MalformedRequestException(e), executionId);
         } finally {
             if (usage != null && !success) {
                 usageChecker.release(new UserId(userIdValue), PRODUCT, usage.period());
             }
             if (userIdValue != null) {
-                auditRepository.record(new AuditRecord(userIdValue, executionId, PRODUCT, "ask", success, clock.instant()));
+                auditRepository.record(LambdaAudit.of(userIdValue, executionId, PRODUCT, "ask", success, errorCode, startedAt, clock));
             }
         }
     }

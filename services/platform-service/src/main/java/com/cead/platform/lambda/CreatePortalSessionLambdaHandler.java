@@ -7,10 +7,11 @@ import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyResponseEvent
 import com.cead.platform.api.dto.PortalSessionRequest;
 import com.cead.platform.api.dto.PortalSessionResponse;
 import com.cead.platform.application.billing.CreatePortalSessionUseCase;
-import com.cead.platform.domain.audit.AuditRecord;
 import com.cead.platform.domain.audit.AuditRepository;
+import com.cead.platform.domain.audit.LambdaAudit;
 import com.cead.platform.domain.user.UserId;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.UUID;
 
 /**
@@ -48,9 +49,11 @@ public class CreatePortalSessionLambdaHandler
 
     @Override
     public APIGatewayProxyResponseEvent handleRequest(APIGatewayProxyRequestEvent event, Context context) {
+        Instant startedAt = clock.instant();
         String userIdValue = null;
         String executionId = "exec_" + UUID.randomUUID();
         boolean success = false;
+        String errorCode = null;
         try {
             userIdValue = AuthorizerContext.userId(event);
             UserId userId = new UserId(userIdValue);
@@ -61,12 +64,14 @@ public class CreatePortalSessionLambdaHandler
             success = true;
             return LambdaResponses.ok(new PortalSessionResponse(portalUrl));
         } catch (RuntimeException e) {
+            errorCode = LambdaResponses.errorCodeFor(e);
             return LambdaResponses.mapException(e);
         } catch (Exception e) {
+            errorCode = "VALIDATION_ERROR";
             return LambdaResponses.error(400, "VALIDATION_ERROR", "Malformed request body.");
         } finally {
             if (userIdValue != null) {
-                auditRepository.record(new AuditRecord(userIdValue, executionId, "BILLING", ACTION, success, clock.instant()));
+                auditRepository.record(LambdaAudit.of(userIdValue, executionId, "BILLING", ACTION, success, errorCode, startedAt, clock));
             }
         }
     }

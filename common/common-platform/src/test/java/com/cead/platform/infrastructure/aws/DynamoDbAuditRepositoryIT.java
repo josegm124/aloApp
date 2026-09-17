@@ -57,10 +57,10 @@ class DynamoDbAuditRepositoryIT {
     }
 
     @Test
-    void recordIsPersistedAndReadableBack() {
+    void successRecordIsPersistedAndReadableBackWithNoErrorCode() {
         String userId = UUID.randomUUID().toString();
         String executionId = "exec_" + UUID.randomUUID();
-        repository.record(new AuditRecord(userId, executionId, "MAILCHIMP", "export", true, Instant.parse("2026-09-15T00:00:00Z")));
+        repository.record(AuditRecord.success(userId, executionId, "MAILCHIMP", "export", Instant.parse("2026-09-15T00:00:00Z"), 42L));
 
         AuditItem stored = rawTable.getItem(key(userId, executionId));
 
@@ -69,17 +69,70 @@ class DynamoDbAuditRepositoryIT {
         assertThat(stored.getAction()).isEqualTo("export");
         assertThat(stored.isSuccess()).isTrue();
         assertThat(stored.getOccurredAt()).isEqualTo("2026-09-15T00:00:00Z");
+        assertThat(stored.getErrorCode()).isNull();
+        assertThat(stored.getDurationMs()).isEqualTo(42L);
     }
 
     @Test
-    void failedCallIsAlsoRecorded() {
+    void domainFailureCallIsRecordedWithItsErrorCode() {
         String userId = UUID.randomUUID().toString();
         String executionId = "exec_" + UUID.randomUUID();
-        repository.record(new AuditRecord(userId, executionId, "MAILCHIMP", "import", false, Instant.parse("2026-09-15T00:00:00Z")));
+        repository.record(
+                AuditRecord.failure(userId, executionId, "MAILCHIMP", "import", Instant.parse("2026-09-15T00:00:00Z"), 17L, "ENTITLEMENT_DENIED"));
 
         AuditItem stored = rawTable.getItem(key(userId, executionId));
 
         assertThat(stored.isSuccess()).isFalse();
+        assertThat(stored.getErrorCode()).isEqualTo("ENTITLEMENT_DENIED");
+        assertThat(stored.getDurationMs()).isEqualTo(17L);
+    }
+
+    @Test
+    void unexpectedFailureCallIsRecordedWithAnInternalErrorCode() {
+        String userId = UUID.randomUUID().toString();
+        String executionId = "exec_" + UUID.randomUUID();
+        repository.record(
+                AuditRecord.failure(userId, executionId, "MAILCHIMP", "import", Instant.parse("2026-09-15T00:00:00Z"), 3L, "INTERNAL_ERROR"));
+
+        AuditItem stored = rawTable.getItem(key(userId, executionId));
+
+        assertThat(stored.isSuccess()).isFalse();
+        assertThat(stored.getErrorCode()).isEqualTo("INTERNAL_ERROR");
+    }
+
+    @Test
+    void durationIsPopulatedAndNeverNegative() {
+        String userId = UUID.randomUUID().toString();
+        String executionId = "exec_" + UUID.randomUUID();
+        repository.record(AuditRecord.success(userId, executionId, "MAILCHIMP", "export", Instant.parse("2026-09-15T00:00:00Z"), 0L));
+
+        AuditItem stored = rawTable.getItem(key(userId, executionId));
+
+        assertThat(stored.getDurationMs()).isGreaterThanOrEqualTo(0L);
+    }
+
+    @Test
+    void backwardCompatibilityAPreExistingRowWithNoErrorCodeOrDurationAttributesReadsBackCleanly() {
+        // Simulates a row written before errorCode/durationMs existed - the schemaless table
+        // never had those attributes on it, and the enhanced client must not choke reading it.
+        String userId = UUID.randomUUID().toString();
+        String executionId = "exec_" + UUID.randomUUID();
+        AuditItem legacyShapedItem = new AuditItem();
+        legacyShapedItem.setUserId(userId);
+        legacyShapedItem.setExecutionId(executionId);
+        legacyShapedItem.setProduct("MAILCHIMP");
+        legacyShapedItem.setAction("export");
+        legacyShapedItem.setSuccess(true);
+        legacyShapedItem.setOccurredAt("2026-09-01T00:00:00Z");
+        // errorCode/durationMs deliberately left unset, as a real historic row would be.
+        rawTable.putItem(legacyShapedItem);
+
+        AuditItem stored = rawTable.getItem(key(userId, executionId));
+
+        assertThat(stored).isNotNull();
+        assertThat(stored.isSuccess()).isTrue();
+        assertThat(stored.getErrorCode()).isNull();
+        assertThat(stored.getDurationMs()).isZero();
     }
 
     private static software.amazon.awssdk.enhanced.dynamodb.Key key(String userId, String executionId) {

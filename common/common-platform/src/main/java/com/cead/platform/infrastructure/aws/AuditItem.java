@@ -14,6 +14,8 @@ public class AuditItem {
     private String action;
     private boolean success;
     private String occurredAt;
+    private String errorCode;
+    private long durationMs;
 
     @DynamoDbPartitionKey
     public String getUserId() {
@@ -63,5 +65,22 @@ public class AuditItem {
 
     public void setOccurredAt(String occurredAt) {
         this.occurredAt = occurredAt;
+    }
+
+    /** Null on a successful execution - never absent-vs-null ambiguity for the enhanced client, which omits a null attribute entirely on write. */
+    public String getErrorCode() {
+        return errorCode;
+    }
+
+    public void setErrorCode(String errorCode) {
+        this.errorCode = errorCode;
+    }
+
+    public long getDurationMs() {
+        return durationMs;
+    }
+
+    public void setDurationMs(long durationMs) {
+        this.durationMs = durationMs;
     }
 }

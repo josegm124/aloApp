@@ -135,6 +135,10 @@ class MailchimpExportLambdaHandlerTest {
         assertThat(record.action()).isEqualTo("export");
         assertThat(record.success()).isTrue();
         assertThat(record.executionId()).isNotBlank();
+        // Release hardening: errorCode is null on success, durationMs is always populated (never
+        // negative - AuditRecord's own canonical constructor enforces this).
+        assertThat(record.errorCode()).isNull();
+        assertThat(record.durationMs()).isGreaterThanOrEqualTo(0L);
     }
 
     @Test
@@ -147,7 +151,11 @@ class MailchimpExportLambdaHandlerTest {
         handler.handleRequest(eventFor(userId.value(), "{}"), null);
 
         assertThat(audit.records()).hasSize(1);
-        assertThat(audit.records().get(0).success()).isFalse();
+        var record = audit.records().get(0);
+        assertThat(record.success()).isFalse();
+        // Release hardening: the same machine-readable code the caller sees in the response body.
+        assertThat(record.errorCode()).isEqualTo("ENTITLEMENT_DENIED");
+        assertThat(record.durationMs()).isGreaterThanOrEqualTo(0L);
     }
 
     @Test

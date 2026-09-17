@@ -85,6 +85,46 @@ final class GmailLambdaResponses {
         return error(500, "INTERNAL_ERROR", "An unexpected error occurred.", null, execId);
     }
 
+    /**
+     * The same machine-readable code {@link #mapException} puts in the response body, for the
+     * audit trail (release hardening) - kept intentionally independent of {@link #mapException}'s
+     * own if-chain (rather than refactoring that well-tested method to return it) to avoid any
+     * risk of changing its existing response-building behavior.
+     */
+    static String errorCodeFor(RuntimeException e) {
+        if (e instanceof EntitlementDeniedException) {
+            return "ENTITLEMENT_DENIED";
+        }
+        if (e instanceof UsageLimitExceededException) {
+            return "USAGE_LIMIT_EXCEEDED";
+        }
+        if (e instanceof GmailAccountNotConnectedException) {
+            return "GMAIL_ACCOUNT_NOT_CONNECTED";
+        }
+        if (e instanceof GmailAccountNotFoundException) {
+            return "GMAIL_ACCOUNT_NOT_FOUND";
+        }
+        if (e instanceof GmailReauthorizationRequiredException) {
+            return "GMAIL_REAUTHORIZATION_REQUIRED";
+        }
+        if (e instanceof GmailPermissionDeniedException) {
+            return "GMAIL_PERMISSION_DENIED";
+        }
+        if (e instanceof GmailProviderUnavailableException) {
+            return "GMAIL_PROVIDER_UNAVAILABLE";
+        }
+        if (e instanceof InvalidOAuthStateException) {
+            return "GMAIL_OAUTH_STATE_INVALID";
+        }
+        if (e instanceof MalformedRequestException) {
+            return "VALIDATION_ERROR";
+        }
+        if (e instanceof IllegalArgumentException) {
+            return "VALIDATION_ERROR";
+        }
+        return "INTERNAL_ERROR";
+    }
+
     private static APIGatewayProxyResponseEvent error(
             int status, String code, String message, String suggestion, String executionId) {
         return json(status, SaasErrorResponse.of(SaasError.of(code, message, suggestion), executionId));

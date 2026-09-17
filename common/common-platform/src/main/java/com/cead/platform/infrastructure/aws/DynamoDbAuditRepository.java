@@ -26,6 +26,8 @@ public class DynamoDbAuditRepository implements AuditRepository {
         item.setAction(record.action());
         item.setSuccess(record.success());
         item.setOccurredAt(record.occurredAt().toString());
+        item.setErrorCode(record.errorCode());
+        item.setDurationMs(record.durationMs());
         table.putItem(item);
     }
 }

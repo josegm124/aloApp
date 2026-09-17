@@ -182,6 +182,8 @@ class MailchimpImportLambdaHandlerTest {
         assertThat(record.userId()).isEqualTo(userId.value());
         assertThat(record.action()).isEqualTo("import");
         assertThat(record.success()).isTrue();
+        assertThat(record.errorCode()).isNull();
+        assertThat(record.durationMs()).isGreaterThanOrEqualTo(0L);
     }
 
     @Test

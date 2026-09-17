@@ -100,6 +100,55 @@ final class LambdaResponses {
         return error(400, "VALIDATION_ERROR", "Request could not be processed.");
     }
 
+    /**
+     * The same machine-readable code {@link #mapException} puts in the response body, for the
+     * audit trail (release hardening) - kept intentionally independent of {@link #mapException}'s
+     * own if-chain (rather than refactoring that well-tested method to return it) to avoid any
+     * risk of changing its existing response-building behavior.
+     */
+    static String errorCodeFor(RuntimeException e) {
+        if (e instanceof DuplicateEmailException) {
+            return "DUPLICATE_EMAIL";
+        }
+        if (e instanceof InvalidCredentialsException) {
+            return "INVALID_CREDENTIALS";
+        }
+        if (e instanceof InvalidAccessTokenException ex) {
+            return "INVALID_ACCESS_TOKEN_" + ex.reason();
+        }
+        if (e instanceof InvalidRefreshTokenException ex) {
+            return "INVALID_REFRESH_TOKEN_" + ex.reason();
+        }
+        if (e instanceof EntitlementDeniedException) {
+            return "ENTITLEMENT_DENIED";
+        }
+        if (e instanceof UnsupportedSetupProviderException) {
+            return "UNSUPPORTED_PROVIDER";
+        }
+        if (e instanceof BillingProductNotSupportedException) {
+            return "UNSUPPORTED_PRODUCT";
+        }
+        if (e instanceof SubscriptionAlreadyExistsException) {
+            return "SUBSCRIPTION_ALREADY_EXISTS";
+        }
+        if (e instanceof SubscriptionNotFoundException) {
+            return "SUBSCRIPTION_NOT_FOUND";
+        }
+        if (e instanceof InvalidProductChangeException) {
+            return "INVALID_PRODUCT_CHANGE";
+        }
+        if (e instanceof InvalidRedirectUrlException) {
+            return "INVALID_REDIRECT_URL";
+        }
+        if (e instanceof InvalidWebhookSignatureException) {
+            return "INVALID_WEBHOOK_SIGNATURE";
+        }
+        if (e instanceof StripeApiException) {
+            return "STRIPE_API_ERROR";
+        }
+        return "VALIDATION_ERROR";
+    }
+
     private static APIGatewayProxyResponseEvent json(int status, Object body) {
         try {
             return new APIGatewayProxyResponseEvent()

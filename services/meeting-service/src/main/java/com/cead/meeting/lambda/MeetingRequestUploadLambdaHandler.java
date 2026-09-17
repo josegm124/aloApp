@@ -6,10 +6,11 @@ import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyRequestEvent;
 import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyResponseEvent;
 import com.cead.meeting.application.document.RegisterDocumentUploadUseCase;
 import com.cead.platform.application.entitlement.EntitlementChecker;
-import com.cead.platform.domain.audit.AuditRecord;
 import com.cead.platform.domain.audit.AuditRepository;
+import com.cead.platform.domain.audit.LambdaAudit;
 import com.cead.platform.domain.user.UserId;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.UUID;
 
 /**
@@ -44,9 +45,11 @@ public class MeetingRequestUploadLambdaHandler implements RequestHandler<APIGate
 
     @Override
     public APIGatewayProxyResponseEvent handleRequest(APIGatewayProxyRequestEvent event, Context context) {
+        Instant startedAt = clock.instant();
         String userIdValue = null;
         String executionId = null;
         boolean success = false;
+        String errorCode = null;
         try {
             userIdValue = MeetingAuthorizerContext.userId(event);
             UserId userId = new UserId(userIdValue);
@@ -63,15 +66,17 @@ public class MeetingRequestUploadLambdaHandler implements RequestHandler<APIGate
             if (executionId == null) {
                 executionId = "exec_" + UUID.randomUUID();
             }
+            errorCode = MeetingLambdaResponses.errorCodeFor(e);
             return MeetingLambdaResponses.mapException(e, executionId);
         } catch (Exception e) {
             if (executionId == null) {
                 executionId = "exec_" + UUID.randomUUID();
             }
+            errorCode = MeetingLambdaResponses.errorCodeFor(new MalformedRequestException(e));
             return MeetingLambdaResponses.mapException(new MalformedRequestException(e), executionId);
         } finally {
             if (userIdValue != null && executionId != null) {
-                auditRepository.record(new AuditRecord(userIdValue, executionId, PRODUCT, "request_upload", success, clock.instant()));
+                auditRepository.record(LambdaAudit.of(userIdValue, executionId, PRODUCT, "request_upload", success, errorCode, startedAt, clock));
             }
         }
     }

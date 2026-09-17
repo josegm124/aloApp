@@ -7,8 +7,8 @@ import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyResponseEvent
 import com.cead.platform.application.entitlement.EntitlementChecker;
 import com.cead.platform.application.usage.UsageCheckResult;
 import com.cead.platform.application.usage.UsageChecker;
-import com.cead.platform.domain.audit.AuditRecord;
 import com.cead.platform.domain.audit.AuditRepository;
+import com.cead.platform.domain.audit.LambdaAudit;
 import com.cead.platform.domain.user.UserId;
 import com.cead.platform.response.ProviderUsageInfo;
 import com.cead.platform.response.UsageInfo;
@@ -16,6 +16,7 @@ import com.cead.prospect.application.lusha.saas.SearchContactsUseCase;
 import com.cead.prospect.domain.model.lusha.ProspectSearchResult;
 import com.cead.prospect.saas.CurrentLushaUser;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -62,9 +63,11 @@ public class LushaSearchLambdaHandler implements RequestHandler<APIGatewayProxyR
 
     @Override
     public APIGatewayProxyResponseEvent handleRequest(APIGatewayProxyRequestEvent event, Context context) {
+        Instant startedAt = clock.instant();
         String userIdValue = null;
         String executionId = null;
         boolean success = false;
+        String errorCode = null;
         UsageCheckResult usage = null;
         try {
             userIdValue = LushaAuthorizerContext.userId(event);
@@ -96,18 +99,20 @@ public class LushaSearchLambdaHandler implements RequestHandler<APIGatewayProxyR
             if (executionId == null) {
                 executionId = "exec_" + UUID.randomUUID();
             }
+            errorCode = LushaLambdaResponses.errorCodeFor(e);
             return LushaLambdaResponses.mapException(e, executionId);
         } catch (Exception e) {
             if (executionId == null) {
                 executionId = "exec_" + UUID.randomUUID();
             }
+            errorCode = LushaLambdaResponses.errorCodeFor(new MalformedRequestException(e));
             return LushaLambdaResponses.mapException(new MalformedRequestException(e), executionId);
         } finally {
             if (usage != null && !success) {
                 usageChecker.release(new UserId(userIdValue), PRODUCT, usage.period());
             }
             if (userIdValue != null && executionId != null) {
-                auditRepository.record(new AuditRecord(userIdValue, executionId, PRODUCT, "search_contacts", success, clock.instant()));
+                auditRepository.record(LambdaAudit.of(userIdValue, executionId, PRODUCT, "search_contacts", success, errorCode, startedAt, clock));
             }
         }
     }

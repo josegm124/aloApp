@@ -6,13 +6,14 @@ import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyRequestEvent;
 import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyResponseEvent;
 import com.cead.platform.application.setup.CompleteIntegrationSetupUseCase;
 import com.cead.platform.application.setup.IntegrationSetupCompleted;
-import com.cead.platform.domain.audit.AuditRecord;
 import com.cead.platform.domain.audit.AuditRepository;
+import com.cead.platform.domain.audit.LambdaAudit;
 import com.cead.platform.domain.setup.InvalidSetupSessionException;
 import java.io.UnsupportedEncodingException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.UUID;
 
@@ -48,6 +49,7 @@ public class CompleteIntegrationSetupLambdaHandler
 
     @Override
     public APIGatewayProxyResponseEvent handleRequest(APIGatewayProxyRequestEvent event, Context context) {
+        Instant startedAt = clock.instant();
         String provider = event.getPathParameters() == null ? null : event.getPathParameters().get("provider");
         String token = event.getPathParameters() == null ? null : event.getPathParameters().get("token");
         if (provider == null || token == null) {
@@ -64,8 +66,8 @@ public class CompleteIntegrationSetupLambdaHandler
         try {
             IntegrationSetupCompleted result = useCase.execute(provider, token, apiKey);
             auditRepository.record(
-                    new AuditRecord(
-                            result.userId().value(), "exec_" + UUID.randomUUID(), "PLATFORM", "complete_setup_session", true, clock.instant()));
+                    LambdaAudit.of(
+                            result.userId().value(), "exec_" + UUID.randomUUID(), "PLATFORM", "complete_setup_session", true, null, startedAt, clock));
             return LambdaResponses.html(200, SetupPageHtml.success(result.provider()));
         } catch (InvalidSetupSessionException e) {
             return LambdaResponses.html(410, SetupPageHtml.invalidLink());

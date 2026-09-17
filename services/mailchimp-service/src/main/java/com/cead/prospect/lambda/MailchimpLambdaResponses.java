@@ -66,6 +66,31 @@ final class MailchimpLambdaResponses {
         return error(500, "INTERNAL_ERROR", "An unexpected error occurred.", null, execId);
     }
 
+    /**
+     * The same machine-readable code {@link #mapException} puts in the response body, for the
+     * audit trail (release hardening) - kept intentionally independent of {@link #mapException}'s
+     * own if-chain (rather than refactoring that well-tested method to return it) to avoid any
+     * risk of changing its existing response-building behavior.
+     */
+    static String errorCodeFor(RuntimeException e) {
+        if (e instanceof EntitlementDeniedException) {
+            return "ENTITLEMENT_DENIED";
+        }
+        if (e instanceof UsageLimitExceededException) {
+            return "USAGE_LIMIT_EXCEEDED";
+        }
+        if (e instanceof SecretNotFoundException) {
+            return "INTEGRATION_NOT_CONFIGURED";
+        }
+        if (e instanceof MalformedRequestException) {
+            return "VALIDATION_ERROR";
+        }
+        if (e instanceof ProspectAutomationException ex) {
+            return ex.errorCode().name();
+        }
+        return "INTERNAL_ERROR";
+    }
+
     private static APIGatewayProxyResponseEvent error(
             int status, String code, String message, String suggestion, String executionId) {
         return json(status, SaasErrorResponse.of(SaasError.of(code, message, suggestion), executionId));

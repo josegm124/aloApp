@@ -10,11 +10,12 @@ import com.cead.gmail.application.SearchEmailsUseCase;
 import com.cead.platform.application.entitlement.EntitlementChecker;
 import com.cead.platform.application.usage.UsageCheckResult;
 import com.cead.platform.application.usage.UsageChecker;
-import com.cead.platform.domain.audit.AuditRecord;
 import com.cead.platform.domain.audit.AuditRepository;
+import com.cead.platform.domain.audit.LambdaAudit;
 import com.cead.platform.domain.user.UserId;
 import com.cead.platform.response.UsageInfo;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -53,9 +54,11 @@ public class SearchEmailsLambdaHandler implements RequestHandler<APIGatewayProxy
 
     @Override
     public APIGatewayProxyResponseEvent handleRequest(APIGatewayProxyRequestEvent event, Context context) {
+        Instant startedAt = clock.instant();
         String userIdValue = null;
         String executionId = "exec_" + UUID.randomUUID();
         boolean success = false;
+        String errorCode = null;
         UsageCheckResult usage = null;
         try {
             userIdValue = GmailAuthorizerContext.userId(event);
@@ -85,13 +88,14 @@ public class SearchEmailsLambdaHandler implements RequestHandler<APIGatewayProxy
             List<String> warnings = usage.warning() ? List.of("USAGE_LIMIT_LOW") : List.of();
             return GmailLambdaResponses.success(EmailQueryResponseData.from(result), UsageInfo.from(usage), warnings, executionId);
         } catch (RuntimeException e) {
+            errorCode = GmailLambdaResponses.errorCodeFor(e);
             return GmailLambdaResponses.mapException(e, executionId);
         } finally {
             if (usage != null && !success) {
                 usageChecker.release(new UserId(userIdValue), PRODUCT, usage.period());
             }
             if (userIdValue != null) {
-                auditRepository.record(new AuditRecord(userIdValue, executionId, PRODUCT, "search_emails", success, clock.instant()));
+                auditRepository.record(LambdaAudit.of(userIdValue, executionId, PRODUCT, "search_emails", success, errorCode, startedAt, clock));
             }
         }
     }

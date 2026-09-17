@@ -6,10 +6,11 @@ import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyRequestEvent;
 import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyResponseEvent;
 import com.cead.meeting.application.document.DeleteDocumentUseCase;
 import com.cead.platform.application.entitlement.EntitlementChecker;
-import com.cead.platform.domain.audit.AuditRecord;
 import com.cead.platform.domain.audit.AuditRepository;
+import com.cead.platform.domain.audit.LambdaAudit;
 import com.cead.platform.domain.user.UserId;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 
@@ -41,9 +42,11 @@ public class MeetingDeleteDocumentLambdaHandler implements RequestHandler<APIGat
 
     @Override
     public APIGatewayProxyResponseEvent handleRequest(APIGatewayProxyRequestEvent event, Context context) {
+        Instant startedAt = clock.instant();
         String userIdValue = null;
         String executionId = "exec_" + UUID.randomUUID();
         boolean success = false;
+        String errorCode = null;
         try {
             userIdValue = MeetingAuthorizerContext.userId(event);
             UserId userId = new UserId(userIdValue);
@@ -54,10 +57,11 @@ public class MeetingDeleteDocumentLambdaHandler implements RequestHandler<APIGat
             success = true;
             return MeetingLambdaResponses.successNoUsage(Map.of("documentId", documentId, "deleted", true), executionId);
         } catch (RuntimeException e) {
+            errorCode = MeetingLambdaResponses.errorCodeFor(e);
             return MeetingLambdaResponses.mapException(e, executionId);
         } finally {
             if (userIdValue != null) {
-                auditRepository.record(new AuditRecord(userIdValue, executionId, PRODUCT, "delete_document", success, clock.instant()));
+                auditRepository.record(LambdaAudit.of(userIdValue, executionId, PRODUCT, "delete_document", success, errorCode, startedAt, clock));
             }
         }
     }

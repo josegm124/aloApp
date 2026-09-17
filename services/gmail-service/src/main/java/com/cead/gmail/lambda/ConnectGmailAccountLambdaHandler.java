@@ -7,10 +7,11 @@ import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyResponseEvent
 import com.cead.gmail.application.ConnectGmailAccountResult;
 import com.cead.gmail.application.ConnectGmailAccountUseCase;
 import com.cead.platform.application.entitlement.EntitlementChecker;
-import com.cead.platform.domain.audit.AuditRecord;
 import com.cead.platform.domain.audit.AuditRepository;
+import com.cead.platform.domain.audit.LambdaAudit;
 import com.cead.platform.domain.user.UserId;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -53,9 +54,11 @@ public class ConnectGmailAccountLambdaHandler
 
     @Override
     public APIGatewayProxyResponseEvent handleRequest(APIGatewayProxyRequestEvent event, Context context) {
+        Instant startedAt = clock.instant();
         String userIdValue = null;
         String executionId = "exec_" + UUID.randomUUID();
         boolean success = false;
+        String errorCode = null;
         try {
             userIdValue = GmailAuthorizerContext.userId(event);
             UserId userId = new UserId(userIdValue);
@@ -68,10 +71,11 @@ public class ConnectGmailAccountLambdaHandler
             return GmailLambdaResponses.success(
                     Map.of("authorizationUrl", result.authorizationUrl()), null, List.of(), executionId);
         } catch (RuntimeException e) {
+            errorCode = GmailLambdaResponses.errorCodeFor(e);
             return GmailLambdaResponses.mapException(e, executionId);
         } finally {
             if (userIdValue != null) {
-                auditRepository.record(new AuditRecord(userIdValue, executionId, PRODUCT, "connect_start", success, clock.instant()));
+                auditRepository.record(LambdaAudit.of(userIdValue, executionId, PRODUCT, "connect_start", success, errorCode, startedAt, clock));
             }
         }
     }

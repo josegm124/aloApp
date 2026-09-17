@@ -7,10 +7,11 @@ import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyResponseEvent
 import com.cead.platform.api.dto.SetupSessionResponse;
 import com.cead.platform.application.setup.CreateIntegrationSetupSessionUseCase;
 import com.cead.platform.application.setup.SetupSessionCreated;
-import com.cead.platform.domain.audit.AuditRecord;
 import com.cead.platform.domain.audit.AuditRepository;
+import com.cead.platform.domain.audit.LambdaAudit;
 import com.cead.platform.domain.user.UserId;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -55,9 +56,11 @@ public class CreateIntegrationSetupSessionLambdaHandler
 
     @Override
     public APIGatewayProxyResponseEvent handleRequest(APIGatewayProxyRequestEvent event, Context context) {
+        Instant startedAt = clock.instant();
         String userIdValue = null;
         String executionId = "exec_" + UUID.randomUUID();
         boolean success = false;
+        String errorCode = null;
         try {
             userIdValue = AuthorizerContext.userId(event);
             UserId userId = new UserId(userIdValue);
@@ -70,10 +73,11 @@ public class CreateIntegrationSetupSessionLambdaHandler
             success = true;
             return LambdaResponses.ok(new SetupSessionResponse(setupUrl));
         } catch (RuntimeException e) {
+            errorCode = LambdaResponses.errorCodeFor(e);
             return LambdaResponses.mapException(e);
         } finally {
             if (userIdValue != null) {
-                auditRepository.record(new AuditRecord(userIdValue, executionId, "PLATFORM", ACTION, success, clock.instant()));
+                auditRepository.record(LambdaAudit.of(userIdValue, executionId, "PLATFORM", ACTION, success, errorCode, startedAt, clock));
             }
         }
     }

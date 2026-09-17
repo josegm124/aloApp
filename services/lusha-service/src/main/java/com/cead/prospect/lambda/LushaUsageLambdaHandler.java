@@ -5,14 +5,15 @@ import com.amazonaws.services.lambda.runtime.RequestHandler;
 import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyRequestEvent;
 import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyResponseEvent;
 import com.cead.platform.application.entitlement.EntitlementChecker;
-import com.cead.platform.domain.audit.AuditRecord;
 import com.cead.platform.domain.audit.AuditRepository;
+import com.cead.platform.domain.audit.LambdaAudit;
 import com.cead.platform.domain.user.UserId;
 import com.cead.platform.response.ProviderUsageInfo;
 import com.cead.prospect.application.lusha.saas.GetLushaCreditUsageUseCase;
 import com.cead.prospect.domain.model.lusha.ProviderCreditUsage;
 import com.cead.prospect.saas.CurrentLushaUser;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 
@@ -55,9 +56,11 @@ public class LushaUsageLambdaHandler implements RequestHandler<APIGatewayProxyRe
 
     @Override
     public APIGatewayProxyResponseEvent handleRequest(APIGatewayProxyRequestEvent event, Context context) {
+        Instant startedAt = clock.instant();
         String userIdValue = null;
         String executionId = "exec_" + UUID.randomUUID();
         boolean success = false;
+        String errorCode = null;
         try {
             userIdValue = LushaAuthorizerContext.userId(event);
             UserId userId = new UserId(userIdValue);
@@ -72,10 +75,11 @@ public class LushaUsageLambdaHandler implements RequestHandler<APIGatewayProxyRe
                 CurrentLushaUser.clear();
             }
         } catch (RuntimeException e) {
+            errorCode = LushaLambdaResponses.errorCodeFor(e);
             return LushaLambdaResponses.mapException(e, executionId);
         } finally {
             if (userIdValue != null) {
-                auditRepository.record(new AuditRecord(userIdValue, executionId, PRODUCT, "get_credit_usage", success, clock.instant()));
+                auditRepository.record(LambdaAudit.of(userIdValue, executionId, PRODUCT, "get_credit_usage", success, errorCode, startedAt, clock));
             }
         }
     }

@@ -62,6 +62,7 @@ public class ProcessStripeWebhookUseCase {
     }
 
     public void execute(String payload, String signatureHeader, String webhookSigningSecret) {
+        Instant startedAt = clock.instant();
         Event event = stripeGateway.verifyAndParseWebhook(payload, signatureHeader, webhookSigningSecret);
 
         boolean firstDelivery = stripeEvents.claim(event.getId(), clock.instant().plus(IDEMPOTENCY_RETENTION));
@@ -70,16 +71,20 @@ public class ProcessStripeWebhookUseCase {
         }
 
         switch (event.getType()) {
-            case "checkout.session.completed", "checkout.session.async_payment_succeeded" -> handleCheckoutCompleted(event);
+            case "checkout.session.completed", "checkout.session.async_payment_succeeded" -> handleCheckoutCompleted(event, startedAt);
             case "customer.subscription.created", "customer.subscription.updated", "customer.subscription.deleted" ->
-                    handleSubscriptionChanged(event);
-            case "invoice.paid" -> audit(event, resolveUserId(event).orElse(null), true);
-            case "invoice.payment_failed" -> audit(event, resolveUserId(event).orElse(null), false);
+                    handleSubscriptionChanged(event, startedAt);
+            // success=false here flags a business outcome (the customer's payment itself failed),
+            // not a fault in our own processing - errorCode stays null, matching AuditRecord's own
+            // invariant that a null errorCode is valid on either outcome, and reserving errorCode
+            // for cases where OUR handling of the event is what went wrong.
+            case "invoice.paid" -> audit(event, resolveUserId(event).orElse(null), true, null, startedAt);
+            case "invoice.payment_failed" -> audit(event, resolveUserId(event).orElse(null), false, null, startedAt);
             default -> { /* unrecognized event types are ignored, not an error - Stripe adds new event types over time */ }
         }
     }
 
-    private void handleCheckoutCompleted(Event event) {
+    private void handleCheckoutCompleted(Event event, Instant startedAt) {
         Session session = (Session) dataObject(event);
         if ("unpaid".equals(session.getPaymentStatus())) {
             // Delayed-notification payment method: the completed event can arrive before payment
@@ -89,7 +94,7 @@ public class ProcessStripeWebhookUseCase {
         }
         String clientReferenceId = session.getClientReferenceId();
         if (clientReferenceId == null || clientReferenceId.isBlank()) {
-            audit(event, null, false);
+            audit(event, null, false, "STRIPE_WEBHOOK_MISSING_CLIENT_REFERENCE", startedAt);
             return;
         }
         UserId userId = new UserId(clientReferenceId);
@@ -108,14 +113,14 @@ public class ProcessStripeWebhookUseCase {
         subscriptions.save(
                 new Subscription(
                         userId, stripeCustomerId, stripeSubscriptionId, current.status(), current.products(), current.currentPeriodEnd(), clock.instant()));
-        audit(event, userId, true);
+        audit(event, userId, true, null, startedAt);
     }
 
-    private void handleSubscriptionChanged(Event event) {
+    private void handleSubscriptionChanged(Event event, Instant startedAt) {
         com.stripe.model.Subscription stripeSubscription = (com.stripe.model.Subscription) dataObject(event);
         Optional<UserId> userId = stripeGateway.resolveUserIdForCustomer(stripeSubscription.getCustomer());
         if (userId.isEmpty()) {
-            audit(event, null, false);
+            audit(event, null, false, "STRIPE_WEBHOOK_USER_NOT_FOUND", startedAt);
             return;
         }
 
@@ -139,7 +144,7 @@ public class ProcessStripeWebhookUseCase {
                         userId.get(), stripeSubscription.getCustomer(), stripeSubscription.getId(), status, Set.copyOf(products), currentPeriodEnd, clock.instant()));
 
         syncEntitlements(userId.get(), status, products);
-        audit(event, userId.get(), true);
+        audit(event, userId.get(), true, null, startedAt);
     }
 
     /**
@@ -176,9 +181,14 @@ public class ProcessStripeWebhookUseCase {
         return invoice.getCustomer() == null ? Optional.empty() : stripeGateway.resolveUserIdForCustomer(invoice.getCustomer());
     }
 
-    private void audit(Event event, UserId userId, boolean success) {
+    private void audit(Event event, UserId userId, boolean success, String errorCode, Instant startedAt) {
         String userIdValue = userId == null ? "unknown" : userId.value();
-        auditRepository.record(new AuditRecord(userIdValue, "exec_" + UUID.randomUUID(), PRODUCT, event.getType(), success, clock.instant()));
+        long durationMs = Duration.between(startedAt, clock.instant()).toMillis();
+        AuditRecord record =
+                success
+                        ? AuditRecord.success(userIdValue, "exec_" + UUID.randomUUID(), PRODUCT, event.getType(), clock.instant(), durationMs)
+                        : AuditRecord.failure(userIdValue, "exec_" + UUID.randomUUID(), PRODUCT, event.getType(), clock.instant(), durationMs, errorCode);
+        auditRepository.record(record);
     }
 
     private StripeObject dataObject(Event event) {

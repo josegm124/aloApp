@@ -8,12 +8,13 @@ import com.cead.platform.api.dto.CheckoutSessionRequest;
 import com.cead.platform.api.dto.CheckoutSessionResponse;
 import com.cead.platform.application.billing.CheckoutSessionInfo;
 import com.cead.platform.application.billing.CreateCheckoutSessionUseCase;
-import com.cead.platform.domain.audit.AuditRecord;
 import com.cead.platform.domain.audit.AuditRepository;
+import com.cead.platform.domain.audit.LambdaAudit;
 import com.cead.platform.domain.user.User;
 import com.cead.platform.domain.user.UserId;
 import com.cead.platform.domain.user.UserRepository;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.UUID;
 
 /**
@@ -50,9 +51,11 @@ public class CreateCheckoutSessionLambdaHandler
 
     @Override
     public APIGatewayProxyResponseEvent handleRequest(APIGatewayProxyRequestEvent event, Context context) {
+        Instant startedAt = clock.instant();
         String userIdValue = null;
         String executionId = "exec_" + UUID.randomUUID();
         boolean success = false;
+        String errorCode = null;
         try {
             userIdValue = AuthorizerContext.userId(event);
             UserId userId = new UserId(userIdValue);
@@ -65,12 +68,14 @@ public class CreateCheckoutSessionLambdaHandler
             success = true;
             return LambdaResponses.ok(new CheckoutSessionResponse(info.url()));
         } catch (RuntimeException e) {
+            errorCode = LambdaResponses.errorCodeFor(e);
             return LambdaResponses.mapException(e);
         } catch (Exception e) {
+            errorCode = "VALIDATION_ERROR";
             return LambdaResponses.error(400, "VALIDATION_ERROR", "Malformed request body.");
         } finally {
             if (userIdValue != null) {
-                auditRepository.record(new AuditRecord(userIdValue, executionId, "BILLING", ACTION, success, clock.instant()));
+                auditRepository.record(LambdaAudit.of(userIdValue, executionId, "BILLING", ACTION, success, errorCode, startedAt, clock));
             }
         }
     }

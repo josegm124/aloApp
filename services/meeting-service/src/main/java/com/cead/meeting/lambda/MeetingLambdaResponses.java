@@ -71,6 +71,37 @@ final class MeetingLambdaResponses {
         return error(500, "INTERNAL_ERROR", "An unexpected error occurred.", null, execId);
     }
 
+    /**
+     * The same machine-readable code {@link #mapException} puts in the response body, for the
+     * audit trail (release hardening) - kept intentionally independent of {@link #mapException}'s
+     * own if-chain (rather than refactoring that well-tested method to return it) to avoid any
+     * risk of changing its existing response-building behavior.
+     */
+    static String errorCodeFor(RuntimeException e) {
+        if (e instanceof EntitlementDeniedException) {
+            return "ENTITLEMENT_DENIED";
+        }
+        if (e instanceof UsageLimitExceededException) {
+            return "USAGE_LIMIT_EXCEEDED";
+        }
+        if (e instanceof MeetingDocumentNotFoundException) {
+            return "DOCUMENT_NOT_FOUND";
+        }
+        if (e instanceof UnsupportedDocumentTypeException) {
+            return "UNSUPPORTED_DOCUMENT_TYPE";
+        }
+        if (e instanceof TextExtractionException) {
+            return "TEXT_EXTRACTION_FAILED";
+        }
+        if (e instanceof MalformedRequestException) {
+            return "VALIDATION_ERROR";
+        }
+        if (e instanceof IllegalArgumentException) {
+            return "VALIDATION_ERROR";
+        }
+        return "INTERNAL_ERROR";
+    }
+
     private static APIGatewayProxyResponseEvent error(
             int status, String code, String message, String suggestion, String executionId) {
         return json(status, SaasErrorResponse.of(SaasError.of(code, message, suggestion), executionId));

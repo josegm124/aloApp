@@ -7,8 +7,8 @@ import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyResponseEvent
 import com.cead.platform.application.entitlement.EntitlementChecker;
 import com.cead.platform.application.usage.UsageCheckResult;
 import com.cead.platform.application.usage.UsageChecker;
-import com.cead.platform.domain.audit.AuditRecord;
 import com.cead.platform.domain.audit.AuditRepository;
+import com.cead.platform.domain.audit.LambdaAudit;
 import com.cead.platform.domain.user.UserId;
 import com.cead.platform.infrastructure.handoff.EphemeralS3Handoff;
 import com.cead.platform.response.UsageInfo;
@@ -22,6 +22,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -79,9 +80,11 @@ public class MailchimpImportLambdaHandler
 
     @Override
     public APIGatewayProxyResponseEvent handleRequest(APIGatewayProxyRequestEvent event, Context context) {
+        Instant startedAt = clock.instant();
         String userIdValue = null;
         String executionId = null;
         boolean success = false;
+        String errorCode = null;
         UsageCheckResult usage = null;
         try {
             userIdValue = AuthorizerContext.userId(event);
@@ -126,11 +129,13 @@ public class MailchimpImportLambdaHandler
             if (executionId == null) {
                 executionId = "exec_" + UUID.randomUUID();
             }
+            errorCode = MailchimpLambdaResponses.errorCodeFor(e);
             return MailchimpLambdaResponses.mapException(e, executionId);
         } catch (Exception e) {
             if (executionId == null) {
                 executionId = "exec_" + UUID.randomUUID();
             }
+            errorCode = MailchimpLambdaResponses.errorCodeFor(new MalformedRequestException(e));
             return MailchimpLambdaResponses.mapException(new MalformedRequestException(e), executionId);
         } finally {
             if (usage != null && !success) {
@@ -138,7 +143,7 @@ public class MailchimpImportLambdaHandler
             }
             if (userIdValue != null && executionId != null) {
                 auditRepository.record(
-                        new AuditRecord(userIdValue, executionId, PRODUCT, "import", success, clock.instant()));
+                        LambdaAudit.of(userIdValue, executionId, PRODUCT, "import", success, errorCode, startedAt, clock));
             }
         }
     }
