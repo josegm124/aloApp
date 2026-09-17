@@ -230,3 +230,67 @@ that test's javadoc), that only `StripeWebhookFunction` gets the webhook signing
 `web/aloapp-web`'s bucket is private/encrypted/auto-deleting and its CloudFront distribution uses
 Origin Access Control (never a public bucket policy), redirects to HTTPS, and maps both 403 and
 404 back to `index.html`/200 for SPA client-side routing.
+
+## Deployment runbook (Release Hardening §13)
+
+One consolidated procedure, DEV and PROD sections separated below - everything above this section
+already covers each individual step in more depth; this just orders them into one repeatable
+sequence. No secrets are embedded anywhere in this file or in this runbook.
+
+### DEV (this is the environment that actually exists today)
+
+1. **Prerequisites**: `JAVA_HOME` on a JDK 21 (see root `CLAUDE.md`), Node 22, `AWS_PROFILE=aloapp-dev`
+   `AWS_REGION=us-east-1` (or your own DEV profile/region), `TMPDIR` pointed at a real-disk
+   directory if you hit the sandboxed-dev-machine `/tmp` EDQUOT issue noted above.
+2. **Build every Lambda jar** (see "Prerequisites before any synth/bootstrap/deploy" above) - all
+   five `mvn -pl services/<x>-service -am package` (or `clean install -DskipTests` if `target/`
+   might be stale) commands.
+3. **Build the frontend**: `cd web/aloapp-web && npm install && npm run build` - required before
+   any synth/diff/deploy that touches `WebAppDeployment` (i.e. essentially always, since it's part
+   of the same stack).
+4. **Export the non-secret runtime env vars** every synth/diff/deploy needs (`STRIPE_PRICE_*`,
+   `WEB_APP_ALLOWED_ORIGINS`) - see "Required manual configuration" above for where to read the
+   current live values back from if you don't have them handy (`aws lambda
+   get-function-configuration` on any already-deployed billing Lambda).
+5. **Run the test suites**: `mvn test` (from `infra/platform-cdk`) - all 23 must pass before
+   touching AWS.
+6. **Diff before applying anything, always**: `npx aws-cdk@2.1141.0 diff --profile aloapp-dev`
+   (see "CDK CLI version" above for why the CLI version differs from `aws-cdk-lib`'s). Read every
+   line - a routine code-only redeploy should show only `Code.S3Key` changes (see the
+   reproducible-build note in `EPCC_PLAN.md`'s Release Hardening §12 for why even a genuinely
+   unchanged Lambda can still show one such line) plus whatever you deliberately changed. Stop and
+   investigate anything else, especially anything with `[-]`/replacement markers on a table,
+   secret, or IAM statement.
+7. **Deploy**: `npx aws-cdk@2.1141.0 deploy --profile aloapp-dev --outputs-file cdk-outputs.json`.
+8. **Verify, read-only, every time** (never trust a deploy's own "success" output as the final
+   word): `aws cloudformation describe-stacks --stack-name AloAppPlatformStack` shows
+   `UPDATE_COMPLETE`; `aws cloudwatch describe-alarms` shows all four alarms in `OK` (Release
+   Hardening §7); hit the `WebAppUrl` output over HTTPS and confirm it 200s; run at least one real
+   auth smoke call (`POST /api/v1/auth/login` against a known DEV test credential, or the fuller
+   sequence in the Auth/session hardening notes: register → login → refresh → logout, each
+   response code checked).
+
+**Rollback**: this stack has no separate "previous version" artifact to redeploy - CloudFormation
+itself is the rollback mechanism. If a deploy's changeset is bad, either (a) it fails/rolls back
+automatically (CloudFormation's own default behavior on a failed update - the stack returns to
+`UPDATE_ROLLBACK_COMPLETE`, still serving the pre-deploy code, no action needed beyond
+investigating why), or (b) it succeeds but the new code is behaviorally wrong - in that case, check
+out the last-known-good commit, rebuild that commit's jars/frontend (steps 2-3 above), and
+`cdk deploy` again; there is no faster "revert" path than a forward-fixing redeploy, by design (no
+CD/auto-rollback pipeline exists - see `ci.yml`'s own comment on why).
+
+### PROD (does not exist yet - nothing here has ever been executed)
+
+Same procedure as DEV above, against a separate AWS account/profile/region, with these differences:
+
+- A separate `cdk bootstrap` against the PROD account (never reuse DEV's `CDKToolkit`).
+- Every placeholder secret (`jwt-signing-key`, `google-oauth-client`, `stripe-api-key`,
+  `stripe-webhook-signing-secret`, `meeting-llm-api-key`) gets its own real PROD value via
+  `put-secret-value` - never copied from DEV (a leaked DEV credential must never become a PROD
+  credential too).
+- `STRIPE_PRICE_*` point at PROD Stripe Price ids (`price_...` from Stripe **Live mode**, not Test
+  mode) - see §14's production-config checklist for the full list of what's real-provider-gated.
+- `WEB_APP_ALLOWED_ORIGINS` points at the real PROD frontend domain, never `localhost` or the DEV
+  CloudFront domain.
+- See §14 (`EPCC_PLAN.md`) for the full, never-yet-executed production-readiness checklist this
+  runbook assumes is already satisfied before step 1 above ever runs against a PROD account.

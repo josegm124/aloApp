@@ -2390,3 +2390,25 @@ Release hardening across all five closed products: the two known-gap items above
 available, the already-documented `returnUrl`/`successUrl`/`cancelUrl` open-redirect gap, visual
 verification of `aloapp-web` in a real browser, and choosing/executing a deployment target for
 the frontend.
+
+## Release Hardening (2026-09-17)
+
+Both known-gap items above are now closed: `AuditRecord` has `errorCode`/`durationMs` (§1),
+`common-meeting`/`meeting-service` are now documented in `README.md`/`CLAUDE.md` (§4). The
+open-redirect gap was a real vulnerability, not a stub - fully fixed (§2). `aloapp-web` got both
+real browser E2E coverage (Playwright, 12 cases) and a real deployment target (S3+CloudFront,
+live) - see §3.
+
+Full section-by-section closure record, including exact commits, live-verification evidence, and
+two real bugs found and fixed along the way (an alarm-tuning bug on its first deploy, and two CI
+pipeline gaps), is in `EPCC_PLAN.md` §23 and `epcc-features.json`'s `_releaseHardening` key - not
+duplicated here to avoid the two documents drifting out of sync with each other.
+
+One item is blocked, not failed: §11 (dev cleanup) has a fully surveyed and classified 22-row
+test-user list ready to delete, but every `dynamodb delete-item` call is refused by the harness's
+own tool-permission classifier regardless of the user's own in-conversation authorization -
+reported to the user with the exact list rather than worked around.
+
+Remaining before this section closes: §16 (final global regression), §17 (final documentation
+sync closure - this entry plus `EPCC_PLAN.md`/`epcc-features.json` already cover most of it),
+§18 (git audit), §19/20 (final status block).

@@ -1522,7 +1522,12 @@ STAGE_4_STATUS = COMPLETE / FROZEN
 NEXT_STAGE = WEB_V1
 ```
 
-## 20. Web V1 — WEB_V1_STATUS = IN_PROGRESS (2026-09-15)
+## 20. Web V1 — WEB_V1_STATUS = COMPLETE / FROZEN (closed 2026-09-17, see §23 §3)
+
+**Correction (2026-09-17):** the `IN_PROGRESS` marker below is stale - closed under Release
+Hardening §3 (§23 below): Playwright E2E suite, S3+CloudFront DEV deploy (live at
+`https://d3q9t1y1x7sqij.cloudfront.net`), and a real headless-browser smoke check all passed. See
+§23 §3 for the full closure record; the scope/architecture notes below remain accurate.
 
 Scope closed with the user before any code: **minimal** - auth (register/login) + billing (view
 current plan/entitlements, subscribe/change products via Stripe Checkout, manage billing via the
@@ -2030,4 +2035,224 @@ MEETING_REAL_LLM_SMOKE = DEFERRED_PENDING_ANTHROPIC_DEV_KEY
 MEETING_STAGE_3_BACKEND = COMPLETE / FROZEN
 MEETING_STAGE_3 = COMPLETE / FROZEN
 MEETING_STATUS = COMPLETE / FROZEN
+```
+
+**Correction (2026-09-17):** `MEETING_AUDIT = PARTIAL` above is now stale - §23's audit-hardening
+work added `errorCode`/`durationMs` to `AuditRecord` platform-wide, closing this exact gap. See §23
+§1. `MEETING_AUDIT = PASS` as of that work.
+
+## 23. Release Hardening — RELEASE_HARDENING = IN_PROGRESS (started 2026-09-17)
+
+Sits on top of every stage above (F001-F005, Stage 1-4, Block C, Web V1, Meeting V1), all already
+COMPLETE/FROZEN - this section hardens what exists rather than adding product scope. No functional
+change except where a review found a real bug (each one called out explicitly below). Real money,
+real production, and real third-party providers (Anthropic/Stripe Live/Mailchimp/Lusha/Gmail) are
+out of scope throughout, per explicit instruction - see §21 STOP conditions below.
+
+**§1 Audit Record hardening — AUDIT_HARDENING = PASS.** `AuditRecord` gained `errorCode` (null iff
+`success`, enforced by the canonical constructor) and `durationMs` (`>= 0`, enforced). New
+`AuditRecord.success(...)`/`.failure(...)` factories and a shared `LambdaAudit.of(...)` helper
+collapse the per-handler pattern to one line. Each domain's `*LambdaResponses` class gained an
+`errorCodeFor(RuntimeException)` mirroring its own `mapException()` if-chain. Applied to all ~23
+audited Lambda handlers across Mailchimp/Lusha/Gmail/Meeting/platform-service. `AuditRepository` is
+write-only and DynamoDB is schemaless, so this is non-destructive - historic rows simply lack the
+two new attributes, confirmed via a dedicated backward-compatibility test that manually builds a
+legacy-shaped row and reads it back clean. Commit `d7460b7`.
+
+**§2 Stripe open-redirect fix — STRIPE_OPEN_REDIRECT = PASS.** `AllowedRedirectOrigins` was a real
+vulnerability, not a stub: it now parses both the candidate URL and every configured allowed origin
+via `java.net.URI`, strips query+fragment before parsing (avoids a false rejection from Stripe's own
+RFC-3986-illegal `{CHECKOUT_SESSION_ID}` placeholder without weakening the check - query content
+never factored into the origin decision either way), and compares normalized
+`scheme://host[:port]` for exact equality - never prefix/suffix/substring matching. Rejects no
+scheme/host, non-http(s) schemes, a userinfo component, or anything that fails to parse. 16 new
+test cases including query-string-bypass, subdomain-suffix-bypass, userinfo-trick, and
+empty-allowlist-fails-closed. Commit `6538272`.
+
+**§3 Web V1 — WEB_V1_STATUS = COMPLETE / FROZEN.** Closes the stale §20 `IN_PROGRESS` marker above.
+- §3.1 functional review: Register/Login/Logout/current-plan/entitlements/subscribe/
+  add-remove-product/billing-portal/error-states all exist and are covered. "My Tools"/setup-links
+  are **N/A**, not force-implemented - this app has no such UI (provider setup happens via MCP's
+  own `get_setup_link` flow, out of this app's scope by design, not an oversight).
+- §3.2 `WEB_TESTS=PASS` (7/7 vitest, pre-existing) and new `WEB_DEV_E2E=PASS`: a 12-case Playwright
+  suite (`web/aloapp-web/e2e/`) against a real rendered browser with the backend API mocked via
+  route interception - unauthenticated state, login/register success+failure, dashboard render,
+  entitlement-gated `MeetingDocuments` (both shown and hidden), checkout/portal-initiation
+  redirects, add/remove product, logout, and two backend-error states (network failure, stale/
+  expired session with a failing refresh - locked in the real, verified behavior that the app
+  returns cleanly to the login screen rather than rendering Dashboard's own error banner, since
+  the session clears before that banner would ever render).
+- §3.3 `WEB_DEPLOY=PASS`: S3 (private, OAC-only via CloudFront, never a public bucket policy) +
+  CloudFront (HTTPS-only, SPA fallback: 403 and 404 both → `index.html`/200), added to
+  `PlatformStack` and deployed live - `https://d3q9t1y1x7sqij.cloudfront.net`, confirmed
+  `UPDATE_COMPLETE`, confirmed 200 + SPA fallback via curl, confirmed clean via a real headless-
+  browser smoke check (0 console errors, 0 failed requests). `WEB_APP_ALLOWED_ORIGINS` updated on
+  the 4 billing Lambdas in a second, separately-reviewed deploy to include the new origin.
+- `WEB_SECURITY=PASS`, `WEB_BUILD=PASS`. Commits `cd8432a`, `a1cbaed`.
+
+**§4 Documentation sync — DOCS_SYNC = PASS.** `README.md`/`CLAUDE.md`'s §1-12 predated the entire
+SaaS platform (`common-platform`, Gmail as a fifth product, `web/aloapp-web`, Stripe billing)
+entirely - added a clearly-delineated SaaS section to each without touching the original
+four-domain framing (still accurate for what it describes). Fixed two verified-stale facts: "9 Java
+modules" (actually 14 - confirmed by reading the root pom's `<modules>`), and
+`infra/platform-cdk/README.md`'s "Status (Stage 2)" resource counts, frozen since Stage 2 through
+Stage 3/4/Block C/Meeting V1/this session's own S3+CloudFront work - added a dated "Status
+(current)" section rather than rewriting the frozen Stage 2 record. Also found and fixed a real,
+separate gap: `mcp/knowledge-mcp/README.md` never documented its own `ALOAPP_MODE=saas` path (added
+for Meeting V1, confirmed present in `index.js`'s own header comment) - documented both modes
+explicitly, including that they are two unrelated products sharing one adapter file. Commit
+`4e13801`.
+
+**§5 Auth/session hardening — AUTH_REFRESH = AUTH_LOGOUT = SESSION_PERSISTENCE = SESSION_SECURITY =
+PASS.** Full matrix verified live against the deployed API with a real throwaway test user
+(register → login → use access token on a protected route → refresh → confirm the pre-refresh
+token is now rejected with `INVALID_REFRESH_TOKEN_REUSE_DETECTED` → logout → confirm the
+post-logout token is also rejected the same way; separately, a tampered access token, a missing
+Authorization header, and a garbage refresh token were each confirmed rejected with no insecure
+fallback). MCP-restart-restores-session and logout-revokes-refresh were already covered by existing
+tests (`aloapp-auth-session.test.js`'s real-process-restart case; `RefreshTokenServiceTest`'s
+`logoutRevokesTheSessionSoASubsequentRefreshIsRejected`). The one real gap found:
+`FileSessionStore.load()` → `AloAppAuthSession`'s constructor already caught any exception
+(including a raw `JSON.parse` `SyntaxError` from a corrupt cache file) and failed closed into
+`AloAppAuthExpiredError` - correct behavior, but completely untested. Added 9 cases locking this in
+(malformed JSON, wrong types, missing `refreshToken`, wrong version). No code change needed - the
+behavior was already right. Commit `2e0adc4`.
+
+**§6 Usage/quota hardening — MAILCHIMP_USAGE = GMAIL_USAGE = LUSHA_USAGE = MEETING_USAGE =
+USAGE_CONCURRENCY = USAGE_WARNING = USAGE_ROLLOVER = PASS.** Pure review, zero code/test changes -
+everything was already correct and already covered. The shared, product-agnostic `UsageChecker` +
+`DynamoDbUsageCounterRepository` mechanism (used identically by all four products, differing only
+in their configured limit) already had: below/at/over-limit blocking, ≤10%-remaining warning,
+non-billable-doesn't-consume (the reserve-then-release-on-failure pattern, confirmed wired
+identically in all 9 metered Lambda handlers across all 4 products via a direct grep), real
+atomic-conditional-`UpdateItem` concurrency safety (confirmed in `DynamoDbUsageCounterRepository`'s
+own javadoc and a dedicated 20-thread `DynamoDbUsageCounterRepositoryIT` test - a Testcontainers IT
+that doesn't execute in this sandbox, same known limitation as before, but the atomicity is
+architectural, not test-dependent), and period-provider-driven rollover (already live-verified for
+Meeting in Stage 3: 199→200 succeeds, 200→201 blocked, a simulated renewal starts a fresh
+independent counter). Confirmed live: `MAILCHIMP_MONTHLY_REQUEST_LIMIT=500`,
+`GMAIL_MONTHLY_REQUEST_LIMIT=2000`, `LUSHA_MONTHLY_REQUEST_LIMIT=1000`,
+`MEETING_MONTHLY_REQUEST_LIMIT=200`, matching the closed §11 decision exactly.
+
+**§7 Observability — CLOUDWATCH_LOGGING = CLOUDWATCH_ALARMS = PASS, SECRET_LOG_LEAKAGE = 0.** Zero
+CloudWatch alarms existed before this (confirmed via a live `describe-alarms` returning an empty
+list). Added exactly the four named categories - account-wide Lambda Errors/Throttles (no
+`FunctionName` dimension), this API's own 5xx, and a dedicated `StripeWebhookFunction` Errors alarm
+(a silent webhook failure desyncs billing state with no other visible symptom) - not one alarm per
+Lambda (74 near-identical resources for a DEV stage with no real traffic). **Caught and fixed a
+real bug in its own first deploy**: the aggregate Lambda Errors alarm (threshold=1) went to `ALARM`
+state from a single deliberately-invalid-token test call, because `JwtLambdaAuthorizerHandler`
+denies by throwing (API Gateway's own documented TOKEN-authorizer convention), which counts as a
+Lambda Error even though it's correct behavior. Raised to threshold=5; verified live, all four
+alarms `OK` after the fix. Log review (static grep across every `log.*` call in
+`services/*`/`common-platform` for anything secret-adjacent): zero hits: the three auth Lambdas
+(login/register/refresh) don't log at all, relying entirely on the write-only audit trail. 27 CDK
+tests pass. Commit `fef438d`.
+
+**§8 Global security review — SECURITY_REVIEW = PASS, CRITICAL_SECURITY_GAPS = 0.** IAM least
+privilege: enforced by `PlatformStackTest`'s own `noIamPolicyStatementUsesABareWildcardResource`
+(two documented, unavoidable exceptions for CDK's own framework-internal custom resources - see
+that test's javadoc). Secrets Manager: 5 secrets, all CDK-provisioned placeholders, real values set
+post-deploy via `put-secret-value`, never hardcoded. No raw secrets in DynamoDB: confirmed for
+Gmail specifically (`CompleteGmailOAuthUseCase` stores real OAuth tokens via `SecretStore` at
+`aloapp/users/{userId}/gmail/{email}`, and only a `secretRef` pointer string ever reaches
+DynamoDB) - same established pattern as Mailchimp/Lusha's provider credentials. JWT secret, Stripe
+webhook signature, setup-token hash-only, HTTPS-only API client, URL allowlists (§2), tenant
+isolation (userId-partitioned throughout, extensively live-verified for Meeting in Stage 3): all
+already correct, confirmed via code review, no gaps found. S3 buckets: confirmed live - exactly 3
+stack-owned buckets (handoff/meeting-documents/web-app) plus the CDK bootstrap asset bucket, all
+private. Function URLs: confirmed live - exactly one (`MeetingEmbeddingFunction`), `AuthType=
+AWS_IAM`, never public. Frontend has no backend secrets: confirmed - `ApiClient.ts` contains only a
+public API base URL, no key/token baked in.
+
+**§9 Failure/retry hardening — RETRY_POLICY = TIMEOUT_POLICY = ERROR_MAPPING = PASS.** Pure review,
+no changes. `common-core`'s `RetryExecutor`/`RetrySpec` (pre-existing) already provide bounded
+exponential backoff (capped, respects a provider's own `Retry-After` over the computed value), and
+retryability is an explicit double opt-in (the caller supplies a `RetrySpec`, the call body must
+separately raise `RetryableCallException`) specifically so a credit-consuming Lusha call can never
+be silently double-charged - `RetrySpec.never()` exists for exactly that case. No jitter in the
+backoff formula and no circuit breaker exist, and neither is being added: each Lambda invocation is
+independent/stateless (no shared in-memory state across invocations for a circuit breaker to track
+without new external state infrastructure), so neither gap represents a real risk in this
+architecture's actual concurrency profile - adding either would be new scope, not hardening.
+Lambda timeouts (per-function, already tuned with detailed reasoning in `PlatformStack.java`
+comments - e.g. the API Gateway 29s hard ceiling, the embedding container's ~90s cold start) were
+reviewed, not changed.
+
+**§10 Cost/resource review — COST_REVIEW = PASS, UNEXPECTED_ALWAYS_ON_RESOURCES = 0.** Confirmed
+live: zero EC2 instances, zero NAT Gateways, zero ECS clusters, zero RDS instances, zero
+non-default VPCs. The only non-request-based cost is OpenSearch Serverless (`aloapp-meeting`,
+`ACTIVE`, `standbyReplicas: DISABLED` for scale-to-zero-capable single-AZ V1 cost - a known, already
+-decided architectural cost from Meeting V1's original build, not new information) and Secrets
+Manager's small per-secret fixed fee (5 secrets). Everything else (Lambda, DynamoDB
+`PAY_PER_REQUEST`, API Gateway, S3, CloudFront) is pay-per-use with no fixed floor.
+
+**§11 Dev cleanup — DEV_CLEANUP = PENDING_USER_ACTION (blocked, not failed).** Surveyed the Users
+table live: 23 rows, 22 classified `SAFE_TO_DELETE` (throwaway `e2e-*@aloapp-test.local`/
+`aloapp-dev-test+*`/`aloapp-dev-stage3-*` test users from prior sessions, plus this session's own
+§5 auth-E2E test user), 1 `KEEP_FOR_DEV` (the operator's own real email, the intentionally-retained
+permanent DEV E2E user). Deletion requires up to 7 tables per user (Users, RefreshTokens via
+scan+filter on `userId`, Integrations, Entitlements, Usage, Audit, Subscriptions,
+MeetingDocuments) - explicitly authorized by the user in-conversation, but the harness's own
+tool-permission classifier independently blocks every `dynamodb delete-item` call regardless
+("Unverifiable Deletion Scope"/"Cloud Storage Mass Delete"), even a single narrowly-scoped one.
+Reported to the user rather than worked around; full classification and the exact userId list
+handed off for them to action directly or to unblock via their own Bash permission settings.
+
+**§12 CI/build reproducibility — REPRODUCIBLE_BUILD = DOCUMENTED_DEBT, CI_PIPELINE = PASS.** Added
+`project.build.outputTimestamp` (root pom, the standard Reproducible Builds property). Verified via
+two independent clean builds of platform-service and mailchimp-service, unzipped and diffed byte-
+for-byte: every file identical except `META-INF/spring.factories`, which still differs by exactly
+one line. Root-caused precisely via `mvn -X` (not guessed): Spring Boot's own
+`PropertiesMergingResourceTransformer` merges that file using `java.util.Properties.store()`, which
+the JDK unconditionally prepends with a "#\<current date\>" comment line - no parameter suppresses
+this, per `Properties`' own API contract. Fixing it fully would mean patching
+`spring-boot-maven-plugin`'s own transformer, not a pom.xml change - out of proportion for one
+functionally-inert comment line that still (since CDK hashes the whole file) causes a `Code.S3Key`
+diff on every fresh build. A real, verified improvement (every other byte now genuinely
+reproducible) short of full closure, hence `DOCUMENTED_DEBT` rather than `PASS`. Separately, an
+audit of the existing `.github/workflows/ci.yml` (already present, already solid - Java reactor +
+platform-cdk, all MCP adapters, email-mcp, both web apps) against the actual current repo found and
+fixed two real gaps: the "java" job never built `web/aloapp-web` before running platform-cdk's own
+tests, which (since this session's own §3.3 addition) need its `dist/` to exist at synth time -
+would have broken CI on the next push touching `PlatformStack.java`, undetected until it happened;
+and `mcp/knowledge-mcp` (has real test coverage) was missing from the `mcp-node` test matrix
+entirely. Commit `a6fc704`.
+
+**§13 Deployment runbook — DEPLOYMENT_RUNBOOK = PASS.** Added to `infra/platform-cdk/README.md`
+(the file that already carried most of this content piecemeal) rather than a new file - one
+consolidated, numbered DEV procedure (prerequisites → build all 5 Lambda jars → build the frontend
+→ export non-secret env vars → test → diff → deploy → read-only verify, including a real auth
+smoke sequence) plus an explicit rollback note (CloudFormation's own rollback is the mechanism;
+there is no faster "revert" than a forward-fixing redeploy from a known-good commit, by design - no
+CD/auto-rollback pipeline exists), and a PROD section stating what differs (separate bootstrap,
+every secret set independently - never copied from DEV, Live-mode Stripe Price ids, the real PROD
+frontend origin) while making explicit that PROD does not exist yet and nothing in it has ever been
+executed.
+
+**§14 Production-config checklist — prepared, never executed.** Every item below is real-provider-
+or real-credential-gated and marked `PENDING_PRODUCTION_ACCEPTANCE` - none of these were read,
+requested in chat, or connected to at any point in this session or any prior one:
+
+| Item | What's needed | Where it plugs in |
+|---|---|---|
+| `aloapp/platform/jwt-signing-key` | A real base64, ≥256-bit signing key (PROD's own, never DEV's) | Secrets Manager, `put-secret-value` |
+| `aloapp/platform/google-oauth-client` | A real Google Cloud OAuth client id/secret | Secrets Manager - Gmail connect flow |
+| `aloapp/platform/stripe-api-key` | A real Stripe **Live mode** restricted key (`rk_live_...`) | Secrets Manager - Block C |
+| `aloapp/platform/stripe-webhook-signing-secret` | The `whsec_...` issued when the Live-mode webhook endpoint is registered against PROD's own `/billing/webhook` URL | Secrets Manager - Block C |
+| `STRIPE_PRICE_MAILCHIMP`/`LUSHA`/`GMAIL`/`MEETING`/`FULL_BUNDLE` | Real Stripe **Live mode** Price ids (5 Products/Prices created in the real Stripe account) | `cdk deploy`'s own environment, never hardcoded |
+| `WEB_APP_ALLOWED_ORIGINS` | The real PROD frontend domain | `cdk deploy`'s own environment |
+| `aloapp/platform/meeting-llm-api-key` | A real Anthropic API key | Secrets Manager - Meeting's `AnthropicMeetingLlmClient` |
+| A real Mailchimp account + API key per connecting user | Per-user, via the existing setup-link flow (`get_setup_link`) | User-provided, stored per-user in Secrets Manager - no platform-wide credential needed |
+| A real Lusha account + API key per connecting user | Same as Mailchimp above | Same as Mailchimp above |
+| A real Gmail OAuth consent + real inbox per connecting user | Real end-user OAuth flow through the real Google client above | Per-user Secrets Manager entry, same pattern as Mailchimp/Lusha |
+| A real production AWS account/profile (separate from `aloapp-dev`) | New `cdk bootstrap`, new IAM operator credentials | Everything in §13's PROD runbook section |
+| A real production domain + DNS + TLS cert for `web/aloapp-web` | Route 53 (or existing DNS) + ACM cert, wired into a new CloudFront `Certificate`/`domainNames` (not present in the DEV construct - DEV deliberately uses the bare `*.cloudfront.net` domain) | New CDK work, not yet written - flagged here as a real gap for production acceptance, not something this session added |
+
+**§15 Deferred-to-production flags (final, unchanged from every prior stage):**
+```
+MAILCHIMP_REAL_PROVIDER = DEFERRED_TO_PRODUCTION_ACCEPTANCE
+LUSHA_REAL_PROVIDER = DEFERRED_TO_PRODUCTION_ACCEPTANCE
+GMAIL_REAL_PROVIDER = DEFERRED_TO_PRODUCTION_ACCEPTANCE
+MEETING_REAL_LLM_SMOKE = DEFERRED_PENDING_ANTHROPIC_DEV_KEY
 ```
