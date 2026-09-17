@@ -673,4 +673,70 @@ class PlatformStackTest {
                 .doesNotContain("aoss:UpdateIndex")
                 .contains("\"Permission\":[\"aoss:ReadDocument\",\"aoss:WriteDocument\"]");
     }
+
+    /**
+     * Release hardening §7: exactly the mega-directive's four named alarm categories, no more -
+     * this locks in that count so a future addition is a deliberate choice, not silent creep.
+     */
+    @Test
+    void createsExactlyFourCloudWatchAlarms() {
+        Template template = synthesize();
+        template.resourceCountIs("AWS::CloudWatch::Alarm", 4);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void lambdaErrorsAndThrottlesAlarmsAreAccountWideAggregatesWithNoFunctionNameDimension() {
+        Template template = synthesize();
+        Map<String, Map<String, Object>> alarms = template.findResources("AWS::CloudWatch::Alarm", Map.of());
+
+        var errorsAlarm =
+                alarms.values().stream()
+                        .map(a -> (Map<String, Object>) a.get("Properties"))
+                        .filter(p -> "Errors".equals(p.get("MetricName")) && "AWS/Lambda".equals(p.get("Namespace")) && p.get("Dimensions") == null)
+                        .findFirst();
+        assertThat(errorsAlarm).as("account-wide Lambda Errors alarm (no FunctionName dimension)").isPresent();
+
+        var throttlesAlarm =
+                alarms.values().stream()
+                        .map(a -> (Map<String, Object>) a.get("Properties"))
+                        .filter(p -> "Throttles".equals(p.get("MetricName")) && "AWS/Lambda".equals(p.get("Namespace")) && p.get("Dimensions") == null)
+                        .findFirst();
+        assertThat(throttlesAlarm).as("account-wide Lambda Throttles alarm (no FunctionName dimension)").isPresent();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void apiGateway5xxAlarmIsScopedToThisStacksOwnApi() {
+        Template template = synthesize();
+        template.hasResourceProperties(
+                "AWS::CloudWatch::Alarm",
+                Map.of(
+                        "Namespace", "AWS/ApiGateway",
+                        "MetricName", "5XXError",
+                        "Dimensions", List.of(Map.of("Name", "ApiName", "Value", "aloapp-platform-api"))));
+    }
+
+    /**
+     * Called out on its own (separate from the aggregate Lambda Errors alarm) because a silently
+     * failing webhook desyncs Stripe subscription/entitlement state without any other visible
+     * symptom until a customer notices - see StripeWebhookLambdaHandler's own javadoc.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void stripeWebhookFailuresAlarmTargetsExactlyTheWebhookFunction() {
+        Template template = synthesize();
+        Map<String, Map<String, Object>> alarms = template.findResources("AWS::CloudWatch::Alarm", Map.of());
+        var webhookAlarm =
+                alarms.values().stream()
+                        .map(a -> (Map<String, Object>) a.get("Properties"))
+                        .filter(p -> "aloapp-stripe-webhook-errors".equals(p.get("AlarmName")))
+                        .findFirst()
+                        .orElseThrow();
+        assertThat((String) webhookAlarm.get("Namespace")).isEqualTo("AWS/Lambda");
+        assertThat((String) webhookAlarm.get("MetricName")).isEqualTo("Errors");
+        var dimensions = (List<Map<String, Object>>) webhookAlarm.get("Dimensions");
+        assertThat(dimensions).hasSize(1);
+        assertThat(dimensions.get(0).get("Name")).isEqualTo("FunctionName");
+    }
 }

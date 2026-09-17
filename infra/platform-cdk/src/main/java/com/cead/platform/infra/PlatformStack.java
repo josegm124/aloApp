@@ -22,6 +22,10 @@ import software.amazon.awscdk.services.cloudfront.ErrorResponse;
 import software.amazon.awscdk.services.cloudfront.IOrigin;
 import software.amazon.awscdk.services.cloudfront.ViewerProtocolPolicy;
 import software.amazon.awscdk.services.cloudfront.origins.S3BucketOrigin;
+import software.amazon.awscdk.services.cloudwatch.Alarm;
+import software.amazon.awscdk.services.cloudwatch.ComparisonOperator;
+import software.amazon.awscdk.services.cloudwatch.Metric;
+import software.amazon.awscdk.services.cloudwatch.TreatMissingData;
 import software.amazon.awscdk.services.dynamodb.Attribute;
 import software.amazon.awscdk.services.dynamodb.AttributeType;
 import software.amazon.awscdk.services.dynamodb.BillingMode;
@@ -834,6 +838,10 @@ public class PlatformStack extends Stack {
         // secrets baked in (VITE_API_BASE_URL is a public API endpoint, already the code's own
         // default - see ApiClient.ts), so this needs nothing from commonEnv/billingEnv above.
         webAppHosting();
+
+        // Release hardening §7: minimal CloudWatch alarms - zero live monitoring existed before
+        // this (confirmed via a real `aws cloudwatch describe-alarms` returning an empty list).
+        observability(api, stripeWebhookFn);
     }
 
     private Table usersTable() {
@@ -1218,6 +1226,99 @@ public class PlatformStack extends Stack {
         CfnOutput.Builder.create(this, "WebAppUrl")
                 .description("aloapp-web DEV URL (S3 + CloudFront, §3.3)")
                 .value("https://" + webAppDistribution.getDistributionDomainName())
+                .build();
+    }
+
+    /**
+     * Release hardening §7: minimal, zero-cost monitoring - no {@code alarmActions} (no SNS topic/
+     * email wired up yet, deliberately deferred to production acceptance per §14), so these cost
+     * nothing beyond the alarm resource itself and are visible via the console or
+     * {@code aws cloudwatch describe-alarms}/{@code describe-alarm-history}. Four alarms, matching
+     * the mega-directive's own four named categories exactly - not one per Lambda (37 functions x 2
+     * metrics would be 74 near-identical alarms for a DEV-only stage with no real traffic yet).
+     */
+    private void observability(RestApi api, Function stripeWebhookFn) {
+        // AWS/Lambda Errors/Throttles queried with NO FunctionName dimension is a genuine
+        // account+region-wide aggregate (Sum) across every Lambda function, not just this stack's -
+        // acceptable for a single-tenant AWS DEV account where this stack is the only real
+        // workload; revisit with per-function alarms (or a dashboard) before this account ever
+        // hosts an unrelated second workload.
+        // Threshold 5, not 1: JwtLambdaAuthorizerHandler denies by THROWING (API Gateway's own
+        // documented convention for a TOKEN authorizer to signal a 401 - see that handler's
+        // javadoc), which counts as a Lambda "Error" in CloudWatch even though it's completely
+        // correct behavior for every rejected/expired/malformed token. Confirmed live: a single
+        // deliberately-invalid-token test call during this section's own verification tripped this
+        // alarm into ALARM state at threshold=1 - a threshold that low would fire on the first
+        // unauthenticated request anyone (or any scanner) ever sends, making the alarm noise, not
+        // signal. 5 in one 5-minute window is still fast to catch a real elevated error rate while
+        // tolerating ordinary auth-rejection traffic.
+        Alarm.Builder.create(this, "LambdaErrorsAlarm")
+                .alarmName("aloapp-lambda-errors")
+                .alarmDescription("5+ Lambda errors in 5 minutes (account-wide aggregate) - tolerates ordinary auth-rejection throws.")
+                .metric(
+                        Metric.Builder.create()
+                                .namespace("AWS/Lambda")
+                                .metricName("Errors")
+                                .statistic("Sum")
+                                .period(Duration.minutes(5))
+                                .build())
+                .threshold(5)
+                .evaluationPeriods(1)
+                .comparisonOperator(ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD)
+                .treatMissingData(TreatMissingData.NOT_BREACHING)
+                .build();
+
+        Alarm.Builder.create(this, "LambdaThrottlesAlarm")
+                .alarmName("aloapp-lambda-throttles")
+                .alarmDescription("Any Lambda function was throttled in the last 5 minutes (account-wide aggregate).")
+                .metric(
+                        Metric.Builder.create()
+                                .namespace("AWS/Lambda")
+                                .metricName("Throttles")
+                                .statistic("Sum")
+                                .period(Duration.minutes(5))
+                                .build())
+                .threshold(1)
+                .evaluationPeriods(1)
+                .comparisonOperator(ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD)
+                .treatMissingData(TreatMissingData.NOT_BREACHING)
+                .build();
+
+        Alarm.Builder.create(this, "ApiGateway5xxAlarm")
+                .alarmName("aloapp-apigateway-5xx")
+                .alarmDescription("PlatformApi (aloapp-platform-api) returned a 5xx in the last 5 minutes.")
+                .metric(
+                        Metric.Builder.create()
+                                .namespace("AWS/ApiGateway")
+                                .metricName("5XXError")
+                                .dimensionsMap(Map.of("ApiName", api.getRestApiName()))
+                                .statistic("Sum")
+                                .period(Duration.minutes(5))
+                                .build())
+                .threshold(1)
+                .evaluationPeriods(1)
+                .comparisonOperator(ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD)
+                .treatMissingData(TreatMissingData.NOT_BREACHING)
+                .build();
+
+        // Called out separately from the aggregate Lambda Errors alarm above because a silent
+        // billing-sync failure (a webhook event that never gets applied) is a distinct, higher-
+        // priority failure mode than a generic product-Lambda error - worth its own clear signal.
+        Alarm.Builder.create(this, "StripeWebhookFailuresAlarm")
+                .alarmName("aloapp-stripe-webhook-errors")
+                .alarmDescription("StripeWebhookFunction errored in the last 5 minutes - Stripe subscription state may be out of sync.")
+                .metric(
+                        Metric.Builder.create()
+                                .namespace("AWS/Lambda")
+                                .metricName("Errors")
+                                .dimensionsMap(Map.of("FunctionName", stripeWebhookFn.getFunctionName()))
+                                .statistic("Sum")
+                                .period(Duration.minutes(5))
+                                .build())
+                .threshold(1)
+                .evaluationPeriods(1)
+                .comparisonOperator(ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD)
+                .treatMissingData(TreatMissingData.NOT_BREACHING)
                 .build();
     }
 }
