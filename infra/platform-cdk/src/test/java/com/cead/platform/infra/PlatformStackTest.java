@@ -45,7 +45,7 @@ class PlatformStackTest {
     }
 
     @Test
-    void createsThirtySixLambdaFunctions() {
+    void createsThirtySevenLambdaFunctions() {
         Template template = synthesize();
         // register, login, refresh, logout, authorizer (F002) + mailchimp export, import (F003) +
         // 7 gmail functions (F004): accounts, messages, message-by-id, search, connect,
@@ -55,15 +55,19 @@ class PlatformStackTest {
         // (the last one added for Web V1's "view current plan" screen) + 6 Meeting V1 functions:
         // ask, ingest (S3-triggered), request-upload, list-documents, document-status,
         // delete-document + 1 Meeting embedding function (DockerImageFunction, container image) =
-        // 34 of "ours" + 2 CDK-provisioned singleton custom-resource Lambdas: D5's handoff bucket
+        // 34 of "ours" + 3 CDK-provisioned singleton custom-resource Lambdas: D5's handoff bucket
         // (first S3 bucket to use autoDeleteObjects(true) - CDK backs that with its own shared
         // Lambda that empties the bucket on stack deletion, so cdk destroy never fails or leaves
         // an orphaned non-empty bucket behind) + Meeting's meetingDocumentsBucket.addEventNotification
         // (first bucket->Lambda S3 event trigger in this stack - CDK backs that with its own
         // shared BucketNotificationsHandler custom resource, which calls S3's
         // PutBucketNotificationConfiguration API at deploy time since CloudFormation has no native
-        // way to express this).
-        template.resourceCountIs("AWS::Lambda::Function", 36);
+        // way to express this) + webAppHosting's BucketDeployment (§3.3 - CDK's own singleton
+        // "CustomCDKBucketDeployment..." Lambda that syncs dist/ into the bucket and invalidates
+        // CloudFront on every deploy; webAppBucket itself reuses the same autoDeleteObjects handler
+        // as the D5 bucket above, one shared Lambda regardless of how many buckets use it, so it
+        // adds no additional count here).
+        template.resourceCountIs("AWS::Lambda::Function", 37);
     }
 
     @Test
@@ -259,20 +263,24 @@ class PlatformStackTest {
     /**
      * Meeting V1's original-document bucket (§10): private and encrypted like D5's, but
      * deliberately no lifecycle expiration - these files are meant to persist, not be discarded.
+     * Disambiguated from webAppBucket (also lifecycle-free since Release Hardening §3.3) by the
+     * absence of the {@code aws-cdk:auto-delete-objects} tag - only webAppBucket opts into
+     * autoDeleteObjects, since only its contents are a disposable, regeneratable build artifact.
      */
     @Test
     @SuppressWarnings("unchecked")
     void meetingDocumentsBucketIsPrivateEncryptedAndHasNoExpiration() {
         Template template = synthesize();
         Map<String, Map<String, Object>> buckets = template.findResources("AWS::S3::Bucket", Map.of());
-        var withoutLifecycle =
+        var withoutLifecycleOrAutoDelete =
                 buckets.values().stream()
                         .map(b -> (Map<String, Object>) b.get("Properties"))
                         .filter(p -> p.get("LifecycleConfiguration") == null)
+                        .filter(p -> !hasAutoDeleteObjectsTag(p))
                         .toList();
-        assertThat(withoutLifecycle).hasSize(1);
+        assertThat(withoutLifecycleOrAutoDelete).hasSize(1);
 
-        var properties = withoutLifecycle.get(0);
+        var properties = withoutLifecycleOrAutoDelete.get(0);
         var publicAccessBlock = (Map<String, Object>) properties.get("PublicAccessBlockConfiguration");
         assertThat(publicAccessBlock.get("BlockPublicAcls")).isEqualTo(true);
         assertThat(publicAccessBlock.get("BlockPublicPolicy")).isEqualTo(true);
@@ -281,6 +289,118 @@ class PlatformStackTest {
 
         var encryption = (Map<String, Object>) properties.get("BucketEncryption");
         assertThat(encryption).isNotNull();
+    }
+
+    /**
+     * Release hardening §3.3: aloapp-web's DEV hosting bucket - private, encrypted, and (unlike
+     * every other bucket in this stack) safe to auto-delete on stack teardown, since its only
+     * contents are a build artifact CloudFront serves, never irreplaceable user data. D5's handoff
+     * bucket also carries the auto-delete tag, so this is further disambiguated by the absence of
+     * D5's {@code LifecycleConfiguration} - webAppBucket has none (a fresh {@code cdk deploy}
+     * always overwrites the whole build, so no time-based expiration is needed).
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void webAppBucketIsPrivateEncryptedAndAutoDeletesOnTeardown() {
+        Template template = synthesize();
+        Map<String, Map<String, Object>> buckets = template.findResources("AWS::S3::Bucket", Map.of());
+        var autoDeleting =
+                buckets.values().stream()
+                        .map(b -> (Map<String, Object>) b.get("Properties"))
+                        .filter(this::hasAutoDeleteObjectsTag)
+                        .filter(p -> p.get("LifecycleConfiguration") == null)
+                        .toList();
+        assertThat(autoDeleting).hasSize(1);
+
+        var properties = autoDeleting.get(0);
+        var publicAccessBlock = (Map<String, Object>) properties.get("PublicAccessBlockConfiguration");
+        assertThat(publicAccessBlock.get("BlockPublicAcls")).isEqualTo(true);
+        assertThat(publicAccessBlock.get("BlockPublicPolicy")).isEqualTo(true);
+        assertThat(publicAccessBlock.get("IgnorePublicAcls")).isEqualTo(true);
+        assertThat(publicAccessBlock.get("RestrictPublicBuckets")).isEqualTo(true);
+        assertThat((Map<String, Object>) properties.get("BucketEncryption")).isNotNull();
+    }
+
+    /**
+     * The bucket that only CloudFront's Origin Access Control may read (§3.3) - never a public
+     * bucket policy. If this ever regresses to a wildcard/public {@code Principal}, the site's
+     * origin would be readable directly over S3, bypassing CloudFront (and any future WAF/caching)
+     * entirely.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void webAppDistributionUsesOriginAccessControlNotAPublicBucketPolicy() {
+        Template template = synthesize();
+        Map<String, Map<String, Object>> policies = template.findResources("AWS::S3::BucketPolicy", Map.of());
+        var webAppPolicy =
+                policies.values().stream()
+                        .filter(
+                                p -> {
+                                    var props = (Map<String, Object>) p.get("Properties");
+                                    var doc = (Map<String, Object>) props.get("PolicyDocument");
+                                    var statements = (List<Map<String, Object>>) doc.get("Statement");
+                                    return statements.stream()
+                                            .anyMatch(s -> "cloudfront.amazonaws.com".equals(((Map<?, ?>) s.get("Principal")).get("Service")));
+                                })
+                        .findFirst();
+        assertThat(webAppPolicy).isPresent();
+
+        var props = (Map<String, Object>) webAppPolicy.get().get("Properties");
+        var doc = (Map<String, Object>) props.get("PolicyDocument");
+        var statements = (List<Map<String, Object>>) doc.get("Statement");
+        var ocaStatement =
+                statements.stream()
+                        .filter(s -> "cloudfront.amazonaws.com".equals(((Map<?, ?>) s.get("Principal")).get("Service")))
+                        .findFirst()
+                        .orElseThrow();
+        // A scoped SourceArn condition (naming this exact CloudFront distribution) is what makes
+        // this different from a public-read bucket policy - any OTHER distribution's requests are
+        // still denied.
+        assertThat(ocaStatement.get("Condition")).isNotNull();
+    }
+
+    /** CloudFront's own doorway must always be redirect-to-HTTPS - never plain HTTP. */
+    @Test
+    void webAppDistributionRedirectsToHttps() {
+        Template template = synthesize();
+        template.hasResourceProperties(
+                "AWS::CloudFront::Distribution",
+                Map.of(
+                        "DistributionConfig",
+                        Map.of(
+                                "DefaultCacheBehavior",
+                                Map.of("ViewerProtocolPolicy", "redirect-to-https"))));
+    }
+
+    /**
+     * SPA fallback (§3.3): a private-bucket-via-OAC request for a path that doesn't exist gets S3's
+     * AccessDenied (403), not NotFound - CloudFront must map BOTH 403 and 404 back to
+     * {@code index.html} with a 200, or a plain browser refresh on anything but {@code /} breaks.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void webAppDistributionMapsBoth403And404BackToIndexHtml() {
+        Template template = synthesize();
+        Map<String, Map<String, Object>> distributions = template.findResources("AWS::CloudFront::Distribution", Map.of());
+        assertThat(distributions).hasSize(1);
+        var config = (Map<String, Object>) distributions.values().iterator().next().get("Properties");
+        var distributionConfig = (Map<String, Object>) config.get("DistributionConfig");
+        var customErrorResponses = (List<Map<String, Object>>) distributionConfig.get("CustomErrorResponses");
+
+        var codes =
+                customErrorResponses.stream().map(r -> ((Number) r.get("ErrorCode")).intValue()).toList();
+        assertThat(codes).containsExactlyInAnyOrder(403, 404);
+        for (var response : customErrorResponses) {
+            assertThat(((Number) response.get("ResponseCode")).intValue()).isEqualTo(200);
+            assertThat(response.get("ResponsePagePath")).isEqualTo("/index.html");
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private boolean hasAutoDeleteObjectsTag(Map<String, Object> bucketProperties) {
+        var tags = (List<Map<String, Object>>) bucketProperties.get("Tags");
+        if (tags == null) return false;
+        return tags.stream().anyMatch(t -> "aws-cdk:auto-delete-objects".equals(t.get("Key")));
     }
 
     /**
@@ -322,12 +442,22 @@ class PlatformStackTest {
      * Lambdas' pattern-scoped secret ARN ({@code .../secret:aloapp/users/*}) is a real ARN prefix,
      * not the bare wildcard this check forbids.
      *
-     * <p>One accepted exception, skipped by logical id: CDK's own {@code BucketNotificationsHandler}
-     * singleton custom resource (provisioned by {@code meetingDocumentsBucket.addEventNotification} -
-     * the first bucket-&gt;Lambda S3 event trigger in this stack) needs {@code s3:PutBucketNotification}
-     * on {@code Resource: "*"} - this is CDK framework-internal code, not this project's own IAM
-     * design, and {@code s3:PutBucketNotification} has no resource-level restriction in the
-     * underlying AWS API for this call shape regardless.
+     * <p>Two accepted exceptions, skipped by logical id - both CDK framework-internal code, not
+     * this project's own IAM design:
+     *
+     * <ul>
+     *   <li>{@code BucketNotificationsHandler} singleton custom resource (provisioned by {@code
+     *       meetingDocumentsBucket.addEventNotification} - the first bucket-&gt;Lambda S3 event
+     *       trigger in this stack) needs {@code s3:PutBucketNotification} on {@code Resource: "*"}
+     *       - that action has no resource-level restriction in the underlying AWS API regardless.
+     *   <li>{@code CustomCDKBucketDeployment...} singleton custom resource (§3.3's {@code
+     *       BucketDeployment}, provisioned because {@code distribution} is set for auto-
+     *       invalidation) hardcodes {@code cloudfront:GetInvalidation}/{@code
+     *       cloudfront:CreateInvalidation} on {@code Resource: "*"} inside {@code aws-cdk-lib}
+     *       itself (confirmed in {@code aws-s3-deployment/lib/bucket-deployment.js}) - unconditional
+     *       whenever the {@code distribution} prop is used, not something this stack's own code
+     *       controls or could narrow without hand-rolling a replacement for the whole construct.
+     * </ul>
      */
     @Test
     @SuppressWarnings("unchecked")
@@ -337,7 +467,7 @@ class PlatformStackTest {
 
         assertThat(policies).isNotEmpty();
         for (Map.Entry<String, Map<String, Object>> entry : policies.entrySet()) {
-            if (entry.getKey().startsWith("BucketNotificationsHandler")) {
+            if (entry.getKey().startsWith("BucketNotificationsHandler") || entry.getKey().startsWith("CustomCDKBucketDeployment")) {
                 continue;
             }
             var properties = (Map<String, Object>) entry.getValue().get("Properties");
