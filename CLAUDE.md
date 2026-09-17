@@ -19,6 +19,55 @@ must stay unaffected.
 `README.md` is the full orientation doc (§1-12) and is kept current — read it for anything not
 covered here. Each component directory also has its own README with domain-specific detail.
 
+## The aloApp SaaS platform (added on top of the four domains above)
+
+The four domains above describe this repo's **original** shape: local-only tools, no auth, no
+multi-tenancy. A SaaS control plane was added later, without touching that isolation rule — it's
+not a fifth domain that talks to the other four, it's an opt-in shared layer each domain's
+*service* (not its `common-*` module) can be composed with for a real multi-tenant AWS deployment.
+
+- **`common-platform`** — auth (JWT issuance/refresh), Stripe billing, per-product entitlements,
+  usage/quota counters, audit records, DynamoDB/Secrets Manager/S3 adapters. Provider-agnostic:
+  knows nothing about Mailchimp/Lusha/Gmail/Meeting. Depended on by `services/*-service` (their
+  Lambda handlers compose it with their own `common-*` module), **never** by a `common-*` module
+  itself — `common-mailchimp` still depends only on `common-core`, exactly as stated above. Adding
+  this dependency at the service layer is what makes each product's Lambda handlers multi-tenant
+  and billable; it is not a violation of "no domain depends on another."
+- **`services/platform-service`** — the Lambdas for auth, Stripe checkout/portal/webhook, and
+  cross-product subscription status. Same `com.cead`/`1.0.0` reactor lineage as
+  mailchimp-service/lusha-service (Java 17), unlike the knowledge-* modules.
+- **`infra/platform-cdk`** — the CDK (Java) app that deploys ALL FIVE SaaS products
+  (Mailchimp/Lusha/Gmail/Meeting Lambdas + platform-service's auth/billing Lambdas) plus
+  `web/aloapp-web`'s hosting as one CloudFormation stack (`AloAppPlatformStack`, live in AWS
+  account `830814652644`/`us-east-1`, profile `aloapp-dev`). Deliberately **outside** the root
+  Maven reactor — own `pom.xml`, own `mvn test`, not part of `mvn clean install` from the repo
+  root. See `infra/platform-cdk/README.md` for current live resource counts/status.
+- **`web/aloapp-web`** — the SaaS product's own React/Vite frontend (login/register, plan +
+  entitlements, Stripe checkout/portal redirects, Meeting document upload). A **different, newer**
+  app from `web/knowledge-web-app` (§11 below) — that one stays untouched.
+- **Gmail is a fifth product domain**, same shape as Mailchimp/Lusha: `common/common-gmail`,
+  `services/gmail-service`, `mcp/gmail-mcp`. It only exists in the SaaS deployment (no local-only
+  REST mode) since Gmail OAuth requires the platform's own callback/token-refresh machinery.
+- **`common-meeting`/`services/meeting-service` is the SaaS-native "Meeting Knowledge Assistant"
+  product** — multi-tenant, entitlement/usage-gated, OpenSearch **Serverless** (AOSS)-backed, its
+  own DynamoDB document-metadata table, reuses `services/embedding-service`'s Docker image as its
+  embedding sidecar (the one concrete link to the domain below). **This is a different, newer
+  implementation from `common-knowledge`/`knowledge-backend`/`knowledge-retrieval-service`/
+  `knowledge-web-app` (§11 below), not a rename or a replacement** — that stack stays exactly what
+  §11 describes: a single-tenant, no-auth demo over one fixed OpenSearch-on-Docker instance, kept
+  running and untouched. Never assume a "knowledge" reference and a "meeting" reference are the
+  same code — check which module before changing either.
+- **MCP over the platform**: `mcp/mailchimp-mcp`, `mcp/lusha-mcp`, and `mcp/knowledge-mcp` each
+  support an `ALOAPP_MODE=local|saas` env var — `local` (the default) talks to their own paired
+  local REST service exactly as §1-12 describes, `saas` talks to the deployed SaaS Lambda API
+  instead (for `knowledge-mcp`, `saas` mode is a **completely different product** underneath —
+  Meeting V1, not `knowledge-retrieval-service` — see the note below). `mcp/gmail-mcp` has no
+  `local` mode at all, consistent with Gmail only existing as a SaaS product. See
+  `mcp/shared/README.md` for the shared session/auth mechanism every adapter uses in `saas` mode.
+- Full status, resource counts, and stage-closure history: `README.md`'s top banner,
+  `infra/platform-cdk/README.md`, and `EPCC_PLAN.md`/`epcc-progress.md` — don't duplicate or
+  re-derive that history here, and don't rewrite it; append/correct going forward instead.
+
 ## Cross-domain gotchas
 
 - **Two JDKs, one reactor.** Mailchimp/Lusha target Java 17; the knowledge-* modules require Java
@@ -50,10 +99,10 @@ covered here. Each component directory also has its own README with domain-speci
 ## Build & test commands
 
 From the repo root (needs `JAVA_HOME` on a JDK 21 for the knowledge-* modules to compile; produces
-correct Java 17 bytecode for mailchimp-service/lusha-service either way):
+correct Java 17 bytecode for every other module either way):
 
 ```bash
-mvn clean install                              # all 9 Java modules, build + test
+mvn clean install                              # all 14 Java modules, build + test
 mvn test                                        # all module test suites, no live infra needed
 mvn -pl services/mailchimp-service -am install  # one service + its actual deps only
 mvn -pl common/common-lusha test                # one module's tests only
@@ -61,17 +110,25 @@ mvn test -Dtest=ClassName                       # a single test class (any modul
 mvn test -Dtest=ClassName#methodName            # a single test method
 ```
 
+`infra/platform-cdk` is a 15th Java module but deliberately **outside** this reactor (own
+`pom.xml`, own `mvn test` run from that directory) — see the SaaS platform section above.
+
 No test in this repo calls a real Mailchimp/Lusha/LLM API or spends a Lusha credit. Each service's
 macOS-Keychain integration test is opt-in (`PROSPECT_KEYCHAIN_IT=1`) and macOS-only. The
 knowledge-backend module additionally has live-integration tests that need the stack running
 (`QuestionControllerLiveIntegrationTest`, `...AnthropicLiveIntegrationTest`, `...StreamLiveIntegrationTest`
 — see `docs/knowledge/local-run.md`), not part of the default `mvn test` run.
 
-Node MCP adapters (`mcp/mailchimp-mcp`, `mcp/lusha-mcp`, `mcp/knowledge-mcp`): `npm install`, then
-`npm start` (or `node index.js`) — no build step, no test suite.
+Node MCP adapters (`mcp/mailchimp-mcp`, `mcp/lusha-mcp`, `mcp/knowledge-mcp`, `mcp/gmail-mcp`):
+`npm install`, then `npm start` (or `node index.js`) — no build step, no test suite.
 
 `web/knowledge-web-app`: `npm install`, then `npm run dev` / `npm run build` (tsc -b + vite build) /
 `npm test` (vitest).
+
+`web/aloapp-web` (the SaaS product's own frontend, a different app from `web/knowledge-web-app`):
+`npm install`, then `npm run dev` / `npm run build` (tsc -b + vite build) / `npm test` (vitest) /
+`npm run e2e` (Playwright, real browser + route-mocked backend — `npx playwright install chromium`
+once first if the browser binary isn't already present).
 
 `mcp/email-mcp` (Python, own venv, outside Maven/npm entirely): `pytest` for tests, `ruff check .`
 for lint (config in its `pyproject.toml`). Entry points `email-mcp` (the server) and
@@ -116,3 +173,27 @@ the full stack locally. The frozen Web↔Backend and Backend↔Retrieval contrac
 AWS Lambda support is groundwork only (a compiled-but-untested `RetrievalServiceLambdaHandler`, a
 verified `Dockerfile.lambda`, a documented-but-unimplemented SSE streaming strategy) — nothing here
 actually deploys to AWS.
+
+## Architecture within the aloApp SaaS platform
+
+`web/aloapp-web` (React/Vite) → API Gateway (TOKEN Lambda Authorizer, validates the JWT
+`common-platform` issued) → each product's Lambda handler, which composes its own `common-*`
+module with `common-platform`'s `EntitlementChecker`/`UsageChecker`/`AuditRepository`/Stripe
+gateway. Every Lambda writes one audit record per call (`errorCode`/`durationMs` included) via
+`AuditRepository` — write-only, `execution.log`'s SaaS-mode equivalent. `infra/platform-cdk`'s
+`PlatformStack` is the single source of truth for what's actually deployed (DynamoDB tables,
+Secrets Manager secrets, IAM grants, routes) — read `PlatformStack.java` directly rather than
+trusting a resource count written down anywhere else, including this file.
+
+Meeting's SaaS path specifically: `web/aloapp-web`, or `mcp/knowledge-mcp` itself run with
+`ALOAPP_MODE=saas` (**not** a separate `meeting-mcp` package — the same adapter that talks to
+`knowledge-retrieval-service` in its default `ALOAPP_MODE=local` mode was extended with a second,
+distinct code path gated by that env var; see `mcp/knowledge-mcp/index.js`'s own header comment,
+which explicitly warns the two modes are unrelated products) → `meeting-service`'s Lambdas →
+`common-meeting` → OpenSearch Serverless (AOSS) for retrieval + a DynamoDB table for document
+metadata + S3 for the original files, with `services/embedding-service` reused as a container-image
+Lambda (SigV4 Function URL, internal-only) for embeddings. This does **not** go through
+`knowledge-backend`/`knowledge-retrieval-service` at all — see the SaaS platform section above and
+`docs/knowledge/opensearch-serverless-aws-findings.md` for AOSS-specific gotchas (filtered k-NN
+queries, bulk-response error checking, no caller-supplied `_id`, no `_delete_by_query`) that don't
+apply to the knowledge domain's own Docker-hosted OpenSearch.

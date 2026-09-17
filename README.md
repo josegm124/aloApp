@@ -17,7 +17,20 @@ their own provider API key directly to aloApp - verified end-to-end with control
 and [§18](EPCC_PLAN.md#18-stage-4--credential-onboarding--stage_4_status--complete--frozen)
 and [shared MCP sessions](mcp/shared/README.md) for details. Each independently launched MCP
 configuration requires its own F001 login/token family and stable session identity. The
-local-domain orientation below predates the SaaS additions.
+local-domain orientation below predates the SaaS additions. **This paragraph is a frozen record of
+the Stage 1-4 closure state specifically (2026-09-14) — its resource counts are what was verified
+at that time, not necessarily today's; see the next paragraph for current status.**
+
+**Current status (2026-09-17):** Meeting Knowledge Assistant V1 (the SaaS-native
+`common-meeting`/`meeting-service` product, §5 in `EPCC_PLAN.md` — distinct from the
+`knowledge-backend` demo below) and a full Release Hardening pass are also COMPLETE / FROZEN.
+`AloAppPlatformStack` now deploys all **five** SaaS products (Mailchimp, Lusha, Gmail, Meeting,
+plus platform-service's own auth/billing) and `web/aloapp-web`'s DEV hosting (private S3 +
+CloudFront, live at the stack's `WebAppUrl` output) as one stack. Don't trust a specific Lambda/
+table/secret count written down anywhere in prose, including here — read
+`infra/platform-cdk/src/main/java/com/cead/platform/infra/PlatformStack.java` directly, or run
+`aws cloudformation describe-stacks --stack-name AloAppPlatformStack` (profile `aloapp-dev`,
+region `us-east-1`), for the real current count.
 
 **Open, not a Stage 3/4 gap:** `aloapp/platform/google-oauth-client` remains a placeholder - a real
 Google Cloud OAuth client has not been provisioned, so live Gmail E2E against the real provider is
@@ -38,11 +51,29 @@ MCP adapter, so any one can be deployed, versioned, and driven by an LLM/MCP cli
   doesn't share a database, secrets store, or any business logic with Mailchimp/Lusha — kept here
   only because it follows the same "single responsibility per module" rule that lets it live
   alongside the others without colliding. See [§11](#11-meeting-knowledge-assistant-a-third-unrelated-domain)
-  for details.
+  for details. **Note:** this is the original, single-tenant, no-auth demo — a separate, newer SaaS
+  product (`common-meeting`/`meeting-service`) also called "Meeting Knowledge Assistant" now exists
+  too; see the SaaS section immediately below for how they differ.
 - **email-mcp** — a standalone, local, read-only Gmail MCP server (Python), unrelated to
   everything else here. See [§12](#12-email-mcp-a-fourth-unrelated-domain).
 
-The rest of this README (§2-10) covers Mailchimp/Lusha specifically.
+The rest of this README (§2-10) covers Mailchimp/Lusha specifically. §1-12 as a whole predates the
+SaaS platform described above (lines 3-27) and below — it documents the original local-only tools,
+kept exactly as they were; nothing in §1-12 changed to make room for the SaaS platform.
+
+**The SaaS platform, in one paragraph** (full detail in `infra/platform-cdk/README.md`,
+`EPCC_PLAN.md`, `epcc-progress.md` — this paragraph is deliberately not a duplicate of those):
+`common-platform`/`services/platform-service` is a shared, provider-agnostic control plane (auth,
+Stripe billing, entitlements, usage/quota, audit) that `services/mailchimp-service`,
+`services/lusha-service`, `services/gmail-service` (a **fifth** product domain,
+`common/common-gmail` + `mcp/gmail-mcp`, SaaS-only — Gmail OAuth needs the platform's own
+callback/refresh machinery), and `services/meeting-service` (the SaaS-native Meeting Knowledge
+Assistant — **not** `knowledge-backend`, see the note above) each depend on **at the service layer
+only**, never at the `common-*` layer — `common-mailchimp` still depends on nothing but
+`common-core`. `infra/platform-cdk` (a CDK Java app, its own reactor, outside `mvn clean install`
+from the root) deploys all five products' Lambdas plus `web/aloapp-web` (a distinct app from
+`web/knowledge-web-app`) as one live stack, `AloAppPlatformStack`, in AWS account `830814652644`
+/ `us-east-1`.
 
 ---
 
@@ -64,12 +95,15 @@ grows" below).
 | **email-mcp** | Python | `mcp/email-mcp` | `email-mcp` over stdio only — no REST, no UI |
 
 Read §1-10 for Mailchimp/Lusha, §11 for the knowledge domain, §12 for email-mcp. Each domain's own
-component directories also have their own READMEs with more detail than this file carries.
+component directories also have their own READMEs with more detail than this file carries. **This
+table is the original four local-only domains only** — it does not include Gmail (a fifth product,
+SaaS-only) or the `common-platform`/`infra/platform-cdk`/`web/aloapp-web` SaaS layer; see "The SaaS
+platform, in one paragraph" above for those.
 
 **Don't take any status claim in this README on faith — re-verify it, it's cheap:**
 
 ```bash
-JAVA_HOME=/path/to/jdk-21 mvn clean install    # from repo root: all 9 Java modules, healthy = all SUCCESS
+JAVA_HOME=/path/to/jdk-21 mvn clean install    # from repo root: all 14 Java modules, healthy = all SUCCESS
 git log --oneline -5                            # what actually landed recently
 git remote -v && git status                     # what's pushed vs. local-only
 ```

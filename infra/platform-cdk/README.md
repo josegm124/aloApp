@@ -1,11 +1,37 @@
 # platform-cdk
 
-CDK (Java) app for F002-F005 + Block C's AWS control plane: 10 DynamoDB tables, 4 Secrets Manager
-secrets, 25 Lambda functions, one API Gateway REST API with a TOKEN Lambda Authorizer. See
-`PlatformStack`'s javadoc for what each feature added.
+CDK (Java) app for the aloApp SaaS control plane: F002-F005 + Block C (Stripe billing) +
+Meeting Knowledge Assistant V1. See `PlatformStack`'s javadoc for what each feature added, and
+`PlatformStackTest` for the exact, currently-asserted resource counts (11 DynamoDB tables, 5
+Secrets Manager secrets, 37 Lambda functions, 1 API Gateway REST API with a TOKEN Lambda
+Authorizer, plus - as of Release Hardening §3.3 - 1 private S3 bucket + 1 CloudFront distribution
+for `web/aloapp-web`'s DEV hosting, and an OpenSearch Serverless collection for Meeting). Don't
+trust a resource count written in prose anywhere, including this file - `PlatformStackTest` is
+enforced by `mvn test` and cannot silently drift the way a comment can.
 
 Deliberately outside the root Maven reactor (its own `pom.xml`, own `mvn test`) - see that pom's
 description. Not part of `mvn clean install` from the repo root.
+
+## Status (current, 2026-09-17)
+
+Everything below "Status (Stage 2...)" through Stage 4 is still accurate and unchanged. Since then,
+still against the same live `AloAppPlatformStack`:
+
+- **Block C (Stripe billing)** and **Meeting Knowledge Assistant V1** (`common-meeting`/
+  `meeting-service` - the SaaS-native product, distinct from the older `knowledge-backend` demo)
+  are both COMPLETE / FROZEN - see `EPCC_PLAN.md`'s Block C and Meeting Stage 1-3 sections.
+- **Release Hardening** (audit `errorCode`/`durationMs`, the Stripe open-redirect fix, and
+  `web/aloapp-web`'s own DEV deploy - this module's newest addition) is COMPLETE / FROZEN for
+  the sections closed so far - see `EPCC_PLAN.md`'s Release Hardening section for exact status.
+- **`web/aloapp-web` DEV hosting** (§3.3): private S3 bucket, readable only by CloudFront via
+  Origin Access Control (never a public bucket policy), HTTPS-only, SPA fallback (403/404 →
+  `index.html`/200). Live at the stack's `WebAppUrl` output - run
+  `aws cloudformation describe-stacks --stack-name AloAppPlatformStack --profile aloapp-dev
+  --region us-east-1 --query "Stacks[0].Outputs"` to read the current URL rather than trusting one
+  written down here, since a bucket/distribution replacement would change it.
+- Still open, unchanged from Stage 2/3/4: `aloapp/platform/google-oauth-client` remains a
+  placeholder (real Google OAuth still not provisioned), and real-provider validation for every
+  product is still deliberately deferred to production acceptance, not attempted here.
 
 ## Status (Stage 2, 2026-09-14) — STAGE_2_STATUS = COMPLETE / FROZEN
 
@@ -66,12 +92,20 @@ mvn -pl services/platform-service -am package
 mvn -pl services/mailchimp-service -am package
 mvn -pl services/gmail-service -am package
 mvn -pl services/lusha-service -am package
+mvn -pl services/meeting-service -am package
 ```
 
 This produces `services/*/target/*-1.0.0-aws.jar`, which is what `PlatformStack`'s
 `PLATFORM_LAMBDA_JAR_PATH`/`MAILCHIMP_LAMBDA_JAR_PATH`/`GMAIL_LAMBDA_JAR_PATH`/
-`LUSHA_LAMBDA_JAR_PATH` constants read by relative path at synth time. Synthesis fails if any is
-missing.
+`LUSHA_LAMBDA_JAR_PATH`/`MEETING_LAMBDA_JAR_PATH` constants read by relative path at synth time.
+Synthesis fails if any is missing. Prefer `mvn clean install -DskipTests` over a bare `package` if
+`target/` might already hold a build from an interrupted prior run - a stale `target/` directory
+has caused real Maven Shade double-shading (jar size roughly doubling) for these modules before.
+
+Also required for `web/aloapp-web`'s hosting (Release Hardening §3.3): a built `dist/` directory -
+`cd web/aloapp-web && npm install && npm run build` - which `WEB_APP_DIST_PATH` (default
+`../../web/aloapp-web/dist`, overridable via `-Dwebapp.dist=...`) reads at synth time. Synthesis
+fails if it's missing too.
 
 ## `cdk.json`
 
@@ -125,8 +159,13 @@ aws cloudformation describe-stacks --stack-name AloAppPlatformStack --profile al
 # Already run once - re-running against an existing CDKToolkit is idempotent/a no-op:
 npx aws-cdk@2.1141.0 bootstrap aws://830814652644/us-east-1 --profile aloapp-dev
 
-# Redeploy after a code change - requires the four -aws.jar builds above to be current.
-# Review `cdk diff` first; a routine code-only redeploy should show only Code.S3Key changes.
+# Redeploy after a code change - requires the five -aws.jar builds (and, if web/aloapp-web
+# changed, its dist/ rebuild) above to be current.
+# Review `cdk diff` first; a routine code-only redeploy should show only Code.S3Key changes - a
+# fresh local `mvn clean install` of any service also causes this on every OTHER unchanged
+# service's Lambda too (a known non-functional jar-timestamp issue inside Spring Boot's merged
+# META-INF/spring.factories, not a real code difference - verified byte-identical against live
+# multiple times; see EPCC_PLAN.md's Release Hardening §12 notes).
 npx aws-cdk@2.1141.0 diff --profile aloapp-dev
 npx aws-cdk@2.1141.0 deploy --profile aloapp-dev --outputs-file cdk-outputs.json
 ```
@@ -157,7 +196,17 @@ for these three; they deploy already set.
   `STRIPE_PRICE_FULL_BUNDLE` (Block C): real Stripe Price ids, not secrets - read from the
   CDK-invoker's own environment at `cdk deploy` time (see `PlatformStack.envOrEmpty`), never
   hardcoded. Must be exported before every `cdk synth`/`diff`/`deploy` or the billing Lambdas fall
-  back to rejecting every product as `UNSUPPORTED_PRODUCT`.
+  back to rejecting every product as `UNSUPPORTED_PRODUCT`. Not stored anywhere in AWS itself, but
+  readable back (non-secret) from any already-deployed billing Lambda's own config: `aws lambda
+  get-function-configuration --function-name <one of the 4 billing Lambdas>
+  --query "Environment.Variables"`.
+- `WEB_APP_ALLOWED_ORIGINS` (Release Hardening §2/§3.3): comma-separated http(s) origins
+  `AllowedRedirectOrigins` accepts for Stripe checkout/portal `successUrl`/`cancelUrl`/`returnUrl`.
+  Defaults to `http://localhost:5174` if unset - must include `web/aloapp-web`'s real deployed
+  origin (the stack's `WebAppUrl` output, as `https://<domain>`, no trailing slash) once that
+  exists, or every checkout/portal request from the deployed frontend gets rejected as
+  `INVALID_REDIRECT_URL`. Same "export before every synth/diff/deploy" rule as the Stripe Price ids
+  above - this fails closed (empty allowlist rejects everything), never open.
 - `app.mailchimp.audience-defaults` (postal address, campaign defaults): only needed if the
   Mailchimp import flow must be able to create a brand-new audience; importing into an existing
   audience never reads it. Still deliberately unset - `CREATE_NEW_MAILCHIMP_AUDIENCE = DEFERRED`.
@@ -173,7 +222,11 @@ for these three; they deploy already set.
 mvn test
 ```
 
-10 tests unit-verify the synthesized template (`Template.fromStack`, no live AWS, no CDK CLI
-needed) - table/Lambda/route counts, the authorizer, that no IAM policy uses a bare `"*"`
-resource, and (Block C) that only `StripeWebhookFunction` gets the webhook signing secret's env
-var (a real bug this scoping caught - see `EPCC_PLAN.md` §19).
+23 tests unit-verify the synthesized template (`Template.fromStack`, no live AWS, no CDK CLI
+needed) - table/Lambda/route counts, the authorizer, that no IAM policy uses a bare `"*"` resource
+(with two accepted, documented exceptions for CDK's own framework-internal custom resources - see
+that test's javadoc), that only `StripeWebhookFunction` gets the webhook signing secret's env var
+(a real bug this scoping caught - see `EPCC_PLAN.md` §19), and (Release Hardening §3.3) that
+`web/aloapp-web`'s bucket is private/encrypted/auto-deleting and its CloudFront distribution uses
+Origin Access Control (never a public bucket policy), redirects to HTTPS, and maps both 403 and
+404 back to `index.html`/200 for SPA client-side routing.
