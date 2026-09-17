@@ -21,3 +21,6 @@ infra/platform-cdk/cdk-outputs.json
 # Exports and logs are written to ~/Downloads/prospect-automation by default, but guard against a
 # reconfigured base directory landing inside the repo.
 prospect-automation/
+# Playwright's own run-state/report output (web/aloapp-web/e2e) - regenerated every run.
+test-results/
+playwright-report/

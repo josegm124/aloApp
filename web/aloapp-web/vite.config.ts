@@ -10,5 +10,8 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     globals: true,
+    // e2e/ holds Playwright specs (run via `npm run e2e`), not Vitest ones - keep the two runners
+    // from fighting over the same files.
+    exclude: ["e2e/**", "node_modules/**"],
   },
 });
