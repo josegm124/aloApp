@@ -127,4 +127,28 @@ class GetCreativeFrameworkUseCaseTest {
 
         assertThat(result.requiredCapability()).isEqualTo("IMAGE_GENERATION_OR_DESIGN_TOOL");
     }
+
+    /**
+     * Closes the gap found on review: requiredCapability alone told the LLM WHAT it needs but not
+     * WHAT TO DO if it's missing. Confirms the structured fallback instruction is always present and
+     * never permits faking generation or substituting text for the actual visual asset - without the
+     * backend ever attempting to detect what capability the caller actually has (that stays entirely
+     * client-side, unchanged architectural principle).
+     */
+    @Test
+    void capabilityFallbackInstructsInformUserAndStopAndNeverAllowsFakingOrTextSubstitution() {
+        var result = useCase.execute(new GetCreativeFrameworkCommand(Sector.ART_CULTURE, Channel.WEB, null, null, null));
+
+        assertThat(result.capabilityFallback().whenUnavailable()).isEqualTo("INFORM_USER_AND_STOP_GENERATION");
+        assertThat(result.capabilityFallback().allowFakeGeneration()).isFalse();
+        assertThat(result.capabilityFallback().allowTextOnlySubstituteAsFinalAsset()).isFalse();
+    }
+
+    @Test
+    void capabilityFallbackIsIdenticalAcrossEveryRequestNeverDerivedFromInput() {
+        var first = useCase.execute(new GetCreativeFrameworkCommand(Sector.CYBERSECURITY, Channel.LINKEDIN, null, null, null));
+        var second = useCase.execute(new GetCreativeFrameworkCommand(Sector.HEALTH, Channel.INSTAGRAM, AssetType.CAROUSEL, null, "unrelated content"));
+
+        assertThat(first.capabilityFallback()).isEqualTo(second.capabilityFallback());
+    }
 }

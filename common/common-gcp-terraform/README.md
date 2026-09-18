@@ -82,9 +82,12 @@ Each `RequirementField`:
    `ValidateGeneratedTerraformUseCaseTest` if its requirements exercise any new completeness/
    validation path.
 
-The V1 catalog ships 7 services across every category the product spec names (networking, storage,
-compute, database, IAM) - deliberately not exhaustive coverage of GCP, per the product's own "no
-intentar cubrir el 100%" instruction.
+The V1 catalog ships 11 services across every priority category the product spec's own "Alcance V1"
+section names - networking (VPC, subnet, firewall rule, static/external IP reservation, load
+balancing), DNS, storage, compute, database, IAM, and monitoring/logging - deliberately not
+exhaustive coverage of GCP, per the product's own "no intentar cubrir el 100%" instruction. An
+earlier V1 pass shipped only 7 services and omitted static IP/DNS/load balancing/logging-monitoring
+entirely; found on review and closed 2026-09-18 (see `epcc-progress.md`'s corresponding entry).
 
 ## Statelessness
 

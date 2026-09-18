@@ -78,7 +78,8 @@ public class GetCreativeFrameworkUseCase {
                 framework,
                 hardRules,
                 softRecommendations,
-                REQUIRED_CAPABILITY);
+                REQUIRED_CAPABILITY,
+                CapabilityFallback.STANDARD);
     }
 
     @SafeVarargs

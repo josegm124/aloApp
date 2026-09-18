@@ -107,6 +107,21 @@ class GetCreativeFrameworkLambdaHandlerTest {
     }
 
     @Test
+    void responseIncludesTheStructuredCapabilityFallbackContractNotJustRequiredCapability() {
+        UserId userId = UserId.generate();
+        entitlements.save(new Entitlement(userId, "CREATIVE_DIRECTION", EntitlementStatus.ACTIVE));
+
+        APIGatewayProxyResponseEvent response = handler.handleRequest(eventFor(userId.value(), VALID_BODY), null);
+
+        assertThat(response.getStatusCode()).isEqualTo(200);
+        assertThat(response.getBody())
+                .contains("\"capabilityFallback\"")
+                .contains("\"whenUnavailable\":\"INFORM_USER_AND_STOP_GENERATION\"")
+                .contains("\"allowFakeGeneration\":false")
+                .contains("\"allowTextOnlySubstituteAsFinalAsset\":false");
+    }
+
+    @Test
     void explicitUserChoicesRoundTripUnchangedThroughTheFullHandler() {
         UserId userId = UserId.generate();
         entitlements.save(new Entitlement(userId, "CREATIVE_DIRECTION", EntitlementStatus.ACTIVE));

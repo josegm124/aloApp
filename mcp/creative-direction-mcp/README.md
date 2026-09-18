@@ -61,8 +61,9 @@ optional), `contentIntent` (free-text summary, optional, informational only).
 Output: `sector`/`channel`/`assetType` echoed back, `userChoicesToPreserve` (the exact
 `userExplicitChoices` you sent, unchanged), `recommendedFramework` (the full sector+channel catalog
 framework: palette, typography, composition, tone, spacing, contrast, etc.), `hardRules` /
-`softRecommendations` (sector- and asset-type-specific), and `requiredCapability` (always
-`IMAGE_GENERATION_OR_DESIGN_TOOL` - never a specific vendor).
+`softRecommendations` (sector- and asset-type-specific), `requiredCapability` (always
+`IMAGE_GENERATION_OR_DESIGN_TOOL` - never a specific vendor), and `capabilityFallback` - the
+structured instruction for what to do if you don't have that capability (see below).
 
 This is the one call in this product, and it is usage-metered (unlike GCP Terraform's non-metered
 preview tools, there is no separate "cheap" route to keep free here).
@@ -83,9 +84,27 @@ preview tools, there is no separate "cheap" route to keep free here).
 
 Before attempting to produce the actual image, check what image-generation/design capability you
 actually have available (a tool, plugin, skill, or specialized MCP) - `requiredCapability` names
-the *kind* of capability needed, never forcing a specific vendor. If you don't have a suitable one,
-say so plainly and explain what kind of tool is needed. Never fake the capability, and never produce
-a deliberately mediocre substitute just to have something to show.
+the *kind* of capability needed, never forcing a specific vendor. The backend itself never tries to
+detect what tools you have - that stays entirely on your side, by design.
+
+If you don't have a suitable one, `capabilityFallback` tells you exactly what to do instead of
+leaving it to interpretation:
+
+```json
+{
+  "requiredCapability": "IMAGE_GENERATION_OR_DESIGN_TOOL",
+  "capabilityFallback": {
+    "whenUnavailable": "INFORM_USER_AND_STOP_GENERATION",
+    "allowFakeGeneration": false,
+    "allowTextOnlySubstituteAsFinalAsset": false
+  }
+}
+```
+
+`whenUnavailable: INFORM_USER_AND_STOP_GENERATION` - tell the user plainly that a suitable tool is
+needed, and stop there. `allowFakeGeneration: false` - never claim to have generated an image you
+didn't. `allowTextOnlySubstituteAsFinalAsset: false` - a text description is never an acceptable
+final deliverable in place of the actual visual asset, even as a stopgap.
 
 ## No mandatory final validation
 

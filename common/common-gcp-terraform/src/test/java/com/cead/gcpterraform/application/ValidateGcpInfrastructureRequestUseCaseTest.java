@@ -152,4 +152,95 @@ class ValidateGcpInfrastructureRequestUseCaseTest {
         assertThat(result.missingRequired()).extracting("id").containsExactly("common.project_id");
         assertThat(result.status()).isEqualTo(ValidationStatus.INCOMPLETE);
     }
+
+    // --- V1 priority-category coverage gap fix: static IP / load balancer / DNS / monitoring ---
+
+    @Test
+    void staticIpIsRecognizedAsSupportedAndItsRequiredFieldsAreEnforced() {
+        var result = useCase.execute(new ValidateInfrastructureRequestCommand("a static IP", List.of("network.static_ip"), Map.of()));
+
+        assertThat(result.status()).isEqualTo(ValidationStatus.INCOMPLETE);
+        assertThat(result.unsupportedServices()).isEmpty();
+        assertThat(result.matchedServices()).containsExactly("network.static_ip");
+        assertThat(result.missingRequired()).extracting("id").contains("network.static_ip_name");
+    }
+
+    @Test
+    void loadBalancerIsRecognizedAsSupportedAndItsRequiredFieldsAreEnforced() {
+        var result = useCase.execute(new ValidateInfrastructureRequestCommand("a load balancer", List.of("network.load_balancer"), Map.of()));
+
+        assertThat(result.status()).isEqualTo(ValidationStatus.INCOMPLETE);
+        assertThat(result.unsupportedServices()).isEmpty();
+        assertThat(result.matchedServices()).containsExactly("network.load_balancer");
+        assertThat(result.missingRequired()).extracting("id").contains("network.lb_name", "network.lb_protocol", "network.lb_port_range");
+    }
+
+    @Test
+    void dnsIsRecognizedAsSupportedAndItsRequiredFieldsAreEnforced() {
+        var result = useCase.execute(new ValidateInfrastructureRequestCommand("a DNS record", List.of("dns.managed_zone"), Map.of()));
+
+        assertThat(result.status()).isEqualTo(ValidationStatus.INCOMPLETE);
+        assertThat(result.unsupportedServices()).isEmpty();
+        assertThat(result.matchedServices()).containsExactly("dns.managed_zone");
+        assertThat(result.missingRequired()).extracting("id").contains("dns.zone_dns_name", "dns.record_name", "dns.record_type");
+    }
+
+    @Test
+    void monitoringIsRecognizedAsSupportedAndItsRequiredFieldsAreEnforced() {
+        var result =
+                useCase.execute(
+                        new ValidateInfrastructureRequestCommand("basic logging and an alert", List.of("monitoring.basic_observability"), Map.of()));
+
+        assertThat(result.status()).isEqualTo(ValidationStatus.INCOMPLETE);
+        assertThat(result.unsupportedServices()).isEmpty();
+        assertThat(result.matchedServices()).containsExactly("monitoring.basic_observability");
+        assertThat(result.missingRequired()).extracting("id")
+                .contains("monitoring.log_sink_name", "monitoring.log_sink_destination", "monitoring.alert_policy_display_name");
+    }
+
+    @Test
+    void theFourNewlySupportedServicesNoLongerReturnUnsupportedService() {
+        for (String serviceId : List.of("network.static_ip", "network.load_balancer", "dns.managed_zone", "monitoring.basic_observability")) {
+            var result = useCase.execute(new ValidateInfrastructureRequestCommand("x", List.of(serviceId), Map.of()));
+
+            assertThat(result.status()).as(serviceId).isNotEqualTo(ValidationStatus.UNSUPPORTED_SERVICE);
+            assertThat(result.unsupportedServices()).as(serviceId).isEmpty();
+            assertThat(result.matchedServices()).as(serviceId).containsExactly(serviceId);
+        }
+    }
+
+    @Test
+    void dnsBecomesReadyToGenerateOnceEveryRequiredFieldIsConfirmedAndDerivesItsOwnFields() {
+        Map<String, Object> confirmed =
+                Map.of(
+                        "common.project_id", "acme-prod",
+                        "common.region", "us-central1",
+                        "common.environment", "prod",
+                        "common.naming_prefix", "acme",
+                        "common.labels", Map.of(),
+                        "common.owner", "platform@acme.com",
+                        "dns.zone_dns_name", "example.com.",
+                        "dns.record_name", "app.example.com.",
+                        "dns.record_type", "A");
+
+        var result = useCase.execute(new ValidateInfrastructureRequestCommand("a DNS record", List.of("dns.managed_zone"), confirmed));
+
+        assertThat(result.status()).isEqualTo(ValidationStatus.READY);
+        assertThat(result.nextAction()).isEqualTo(NextAction.GENERATE_TERRAFORM);
+        assertThat(result.derived()).containsEntry("dns.zone_name", "acme-zone").containsEntry("dns.zone_visibility", "public");
+    }
+
+    @Test
+    void combiningTwoOfTheNewServicesMergesTheCommonChecklistWithoutDuplicatesAndKeepsBothSpecificChecklists() {
+        var result =
+                useCase.execute(
+                        new ValidateInfrastructureRequestCommand(
+                                "a load balancer with a reserved IP", List.of("network.static_ip", "network.load_balancer"), Map.of()));
+
+        assertThat(result.matchedServices()).containsExactlyInAnyOrder("network.static_ip", "network.load_balancer");
+        assertThat(result.missingRequired()).extracting("id")
+                .contains("common.project_id", "common.region", "network.static_ip_name", "network.lb_name");
+        long commonProjectIdOccurrences = result.missingRequired().stream().filter(f -> f.id().equals("common.project_id")).count();
+        assertThat(commonProjectIdOccurrences).isEqualTo(1);
+    }
 }

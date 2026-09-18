@@ -100,4 +100,56 @@ class ValidateGeneratedTerraformUseCaseTest {
         assertThat(result.status()).isEqualTo(TerraformValidationStatus.INVALID);
         assertThat(result.errors()).anyMatch(e -> e.contains("not in catalog"));
     }
+
+    // --- V1 priority-category coverage gap fix: confirms the gate recognizes the new services too ---
+
+    @Test
+    void validTerraformForTheNewlySupportedLoadBalancerServicePasses() {
+        String tf =
+                """
+                resource "google_compute_forwarding_rule" "web" {
+                  name       = "prod-web-lb"
+                  region     = "us-central1"
+                  port_range = "443"
+                }
+                resource "google_compute_backend_service" "web" {
+                  name = "prod-web-lb"
+                }
+                resource "google_compute_health_check" "web" {
+                  name = "prod-web-lb"
+                }
+                """;
+        var command =
+                new ValidateTerraformCommand(
+                        Map.of("lb.tf", tf),
+                        List.of("network.load_balancer"),
+                        Map.of(
+                                "common.project_id", "acme-prod",
+                                "common.region", "us-central1",
+                                "common.environment", "prod",
+                                "common.naming_prefix", "acme",
+                                "network.lb_name", "prod-web-lb",
+                                "network.lb_protocol", "TCP",
+                                "network.lb_port_range", "443"));
+
+        var result = useCase.execute(command);
+
+        assertThat(result.status()).isEqualTo(TerraformValidationStatus.VALID);
+        assertThat(result.canDeliverToUser()).isTrue();
+        assertThat(result.errors()).isEmpty();
+    }
+
+    @Test
+    void terraformMissingTheExpectedResourceBlockForTheNewDnsServiceIsInvalid() {
+        var command =
+                new ValidateTerraformCommand(
+                        Map.of("empty.tf", "# nothing here\n"),
+                        List.of("dns.managed_zone"),
+                        Map.of("dns.zone_dns_name", "example.com.", "dns.record_name", "app.example.com.", "dns.record_type", "A"));
+
+        var result = useCase.execute(command);
+
+        assertThat(result.status()).isEqualTo(TerraformValidationStatus.INVALID);
+        assertThat(result.errors()).anyMatch(e -> e.contains("google_dns_managed_zone"));
+    }
 }

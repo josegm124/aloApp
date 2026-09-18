@@ -166,6 +166,222 @@
       ]
     },
     {
+      "id": "network.static_ip",
+      "category": "networking",
+      "label": "Static external IP address",
+      "description": "A reserved static external IP address, commonly used by a load balancer or a VM's external interface.",
+      "terraformResourceTypes": ["google_compute_address"],
+      "requirements": [
+        {
+          "id": "network.static_ip_name",
+          "label": "Static IP resource name",
+          "reason": "Required to reference this reserved address from whatever forwarding rule or instance uses it.",
+          "expectedType": "string",
+          "example": "prod-lb-ip",
+          "whereToFindIt": ["Internal naming convention documentation"],
+          "classification": "REQUIRED"
+        },
+        {
+          "id": "network.static_ip_purpose",
+          "label": "Purpose / description",
+          "reason": "A short note on what this address is reserved for - recommended for operability, not required to deploy.",
+          "expectedType": "string",
+          "example": "Public IP for the prod HTTP load balancer",
+          "whereToFindIt": ["Internal infrastructure documentation"],
+          "classification": "RECOMMENDED"
+        },
+        {
+          "id": "network.static_ip_address_type",
+          "label": "Address type",
+          "reason": "Derived to EXTERNAL - the common case for a publicly reserved static IP - unless the user asks for an INTERNAL reservation instead.",
+          "expectedType": "string",
+          "example": "EXTERNAL",
+          "whereToFindIt": ["Google Cloud reserved static external IP addresses documentation"],
+          "classification": "DERIVABLE"
+        },
+        {
+          "id": "network.static_ip_region",
+          "label": "Static IP region",
+          "reason": "Regional external IPs are derived directly from the already-confirmed common.region unless the user specifies a different region.",
+          "expectedType": "string",
+          "example": "us-central1",
+          "whereToFindIt": ["Derived from common.region"],
+          "classification": "DERIVABLE"
+        }
+      ]
+    },
+    {
+      "id": "network.load_balancer",
+      "category": "networking",
+      "label": "External regional load balancer (Network Load Balancer)",
+      "description": "A basic external passthrough Network Load Balancer: a health check, a backend service, and a forwarding rule.",
+      "terraformResourceTypes": ["google_compute_forwarding_rule", "google_compute_backend_service", "google_compute_health_check"],
+      "requirements": [
+        {
+          "id": "network.lb_name",
+          "label": "Load balancer name",
+          "reason": "Used as the base name for its forwarding rule, backend service, and health check - cannot be assumed.",
+          "expectedType": "string",
+          "example": "prod-web-lb",
+          "whereToFindIt": ["Internal naming convention documentation"],
+          "classification": "REQUIRED"
+        },
+        {
+          "id": "network.lb_protocol",
+          "label": "Protocol",
+          "reason": "TCP vs UDP fundamentally changes the forwarding rule and backend service configuration - cannot be assumed.",
+          "expectedType": "string",
+          "example": "TCP",
+          "whereToFindIt": ["Google Cloud Network Load Balancer documentation"],
+          "classification": "REQUIRED"
+        },
+        {
+          "id": "network.lb_port_range",
+          "label": "Port or port range",
+          "reason": "The port(s) the forwarding rule listens on and forwards to the backend service - cannot be assumed.",
+          "expectedType": "string",
+          "example": "443",
+          "whereToFindIt": ["Internal infrastructure documentation"],
+          "classification": "REQUIRED"
+        },
+        {
+          "id": "network.lb_health_check_interval_seconds",
+          "label": "Health check interval (seconds)",
+          "reason": "How often the health check probes each backend - recommended to confirm explicitly, not required to deploy (the provider has its own default).",
+          "expectedType": "number",
+          "example": "10",
+          "whereToFindIt": ["Google Cloud health checks documentation"],
+          "classification": "RECOMMENDED"
+        },
+        {
+          "id": "network.lb_scheme",
+          "label": "Load balancing scheme",
+          "reason": "Derived to EXTERNAL - a public-facing Network Load Balancer is the common V1 case - unless the user asks for an INTERNAL load balancer instead.",
+          "expectedType": "string",
+          "example": "EXTERNAL",
+          "whereToFindIt": ["Google Cloud load balancing scheme documentation"],
+          "classification": "DERIVABLE"
+        },
+        {
+          "id": "network.lb_region",
+          "label": "Load balancer region",
+          "reason": "This is a regional (not global) load balancer - derived directly from the already-confirmed common.region unless the user specifies a different region.",
+          "expectedType": "string",
+          "example": "us-central1",
+          "whereToFindIt": ["Derived from common.region"],
+          "classification": "DERIVABLE"
+        }
+      ]
+    },
+    {
+      "id": "dns.managed_zone",
+      "category": "dns",
+      "label": "Cloud DNS managed zone",
+      "description": "A Cloud DNS managed zone plus at least one DNS record it publishes.",
+      "terraformResourceTypes": ["google_dns_managed_zone", "google_dns_record_set"],
+      "requirements": [
+        {
+          "id": "dns.zone_dns_name",
+          "label": "Zone DNS name",
+          "reason": "The fully-qualified domain name this zone manages (must end with a trailing dot) - cannot be assumed.",
+          "expectedType": "string",
+          "example": "example.com.",
+          "whereToFindIt": ["Internal domain registration/DNS documentation"],
+          "classification": "REQUIRED"
+        },
+        {
+          "id": "dns.record_name",
+          "label": "Record name",
+          "reason": "The specific DNS record to create within this zone - cannot be assumed.",
+          "expectedType": "string",
+          "example": "app.example.com.",
+          "whereToFindIt": ["Internal DNS documentation"],
+          "classification": "REQUIRED"
+        },
+        {
+          "id": "dns.record_type",
+          "label": "Record type",
+          "reason": "A, AAAA, CNAME, TXT, and MX records all require different rrdatas shapes - cannot be assumed.",
+          "expectedType": "string",
+          "example": "A",
+          "whereToFindIt": ["Google Cloud DNS record types documentation"],
+          "classification": "REQUIRED"
+        },
+        {
+          "id": "dns.zone_name",
+          "label": "Zone resource name",
+          "reason": "Derived from common.naming_prefix (as \"<naming_prefix>-zone\") unless the user gives an explicit zone resource name instead.",
+          "expectedType": "string",
+          "example": "acme-core-zone",
+          "whereToFindIt": ["Derived from common.naming_prefix"],
+          "classification": "DERIVABLE"
+        },
+        {
+          "id": "dns.zone_visibility",
+          "label": "Zone visibility",
+          "reason": "Derived to public - a publicly resolvable zone is the common V1 case - unless the user asks for a private zone instead.",
+          "expectedType": "string",
+          "example": "public",
+          "whereToFindIt": ["Google Cloud DNS public vs private zones documentation"],
+          "classification": "DERIVABLE"
+        }
+      ]
+    },
+    {
+      "id": "monitoring.basic_observability",
+      "category": "monitoring",
+      "label": "Basic logging export + monitoring alert policy",
+      "description": "A minimal observability setup: a Cloud Logging sink exporting log entries to a destination, plus a Cloud Monitoring alert policy.",
+      "terraformResourceTypes": ["google_logging_project_sink", "google_monitoring_alert_policy"],
+      "requirements": [
+        {
+          "id": "monitoring.log_sink_name",
+          "label": "Log sink name",
+          "reason": "Required to reference this sink - cannot be assumed.",
+          "expectedType": "string",
+          "example": "prod-audit-sink",
+          "whereToFindIt": ["Internal naming convention documentation"],
+          "classification": "REQUIRED"
+        },
+        {
+          "id": "monitoring.log_sink_destination",
+          "label": "Log sink destination",
+          "reason": "The export target (a Cloud Storage bucket, BigQuery dataset, or Pub/Sub topic URI) - cannot be assumed, and never defaulted to a destination the user didn't choose.",
+          "expectedType": "string",
+          "example": "storage.googleapis.com/acme-prod-logs",
+          "whereToFindIt": ["Internal logging/retention policy documentation"],
+          "classification": "REQUIRED"
+        },
+        {
+          "id": "monitoring.log_sink_filter",
+          "label": "Log filter",
+          "reason": "Limits which log entries this sink exports - recommended to scope explicitly, not required to deploy (an empty filter exports everything).",
+          "expectedType": "string",
+          "example": "severity>=ERROR",
+          "whereToFindIt": ["Google Cloud Logging query language documentation"],
+          "classification": "RECOMMENDED"
+        },
+        {
+          "id": "monitoring.alert_policy_display_name",
+          "label": "Alert policy display name",
+          "reason": "Human-readable name shown in the Console/notifications - cannot be assumed.",
+          "expectedType": "string",
+          "example": "Prod error rate alert",
+          "whereToFindIt": ["Internal on-call/alerting documentation"],
+          "classification": "REQUIRED"
+        },
+        {
+          "id": "monitoring.alert_policy_combiner",
+          "label": "Alert policy condition combiner",
+          "reason": "Derived to OR - the simplest, most common way to combine multiple alert conditions - unless the user needs AND/AND_WITH_MATCHING_RESOURCE instead.",
+          "expectedType": "string",
+          "example": "OR",
+          "whereToFindIt": ["Google Cloud Monitoring alerting policy documentation"],
+          "classification": "DERIVABLE"
+        }
+      ]
+    },
+    {
       "id": "storage.bucket",
       "category": "storage",
       "label": "Cloud Storage bucket",

@@ -2566,12 +2566,15 @@ security, statelessness, limits, errors, usage, deployment, per the spec's own m
   aloApp's existing shared `SaasError` record (`code`/`message`/`field`/`suggestion`, no
   `reason`/`retryable`) - the spec's own instruction was to reuse existing conventions rather than
   invent a parallel structure, and every other product's error shape is this same shared record.
-- GCP Terraform's V1 catalog (7 services) does not attempt the spec's suggested "~20% of GCP most
+- ~~GCP Terraform's V1 catalog (7 services) does not attempt the spec's suggested "~20% of GCP most
   relevant to large Mexican enterprises" breadth (no load balancing, DNS, or logging/monitoring
   service entries yet) - covers every category the spec names (networking, storage, compute,
-  database, IAM) but is intentionally not exhaustive, consistent with the spec's own "no intentar
-  cubrir el 100%" instruction. Documented as a known V1 limitation in the termination report, not
-  silently narrowed.
+  database, IAM) but is intentionally not exhaustive~~ **Corrected 2026-09-18 (see the entry
+  immediately below): that last clause was wrong, not just imprecise - DNS/load balancing/
+  logging-monitoring ARE categories the spec explicitly prioritizes, and none had any catalog
+  entry or equivalent coverage under another service. This was a genuine spec-coverage gap, not
+  an intentional non-exhaustiveness call. Closed by adding 4 new services (11 total) covering all
+  four missing categories with real Google Terraform-provider resource types.
 
 ### Deployment status
 
@@ -2584,3 +2587,106 @@ el reporte completo"), this session stops here and reports; it does not proceed 
 GCP_TERRAFORM_GATE_STATUS = IMPLEMENTATION COMPLETE / TESTED / NOT DEPLOYED
 CREATIVE_DIRECTION_GATE_STATUS = IMPLEMENTATION COMPLETE / TESTED / NOT DEPLOYED
 ```
+
+## Two confirmed gaps closed before V1 freeze (2026-09-18, same day)
+
+A targeted spec-compliance review (asked to check only these two things, no implementation) found
+two real gaps in the work above. Both closed the same session, scoped strictly to the confirmed
+gaps - no new features, no refactor, no deploy, no AWS/billing change.
+
+### Gap 1: GCP Terraform catalog was missing 4 explicitly prioritized categories
+
+The review found the catalog's 7 services covered networking/storage/compute/database/IAM but had
+zero coverage - no service, no field, nothing equivalent elsewhere - for static/external IP
+reservation, DNS, load balancing, or logging/monitoring, despite the spec's own "Alcance V1"
+section explicitly naming all of them as priority categories. This was a real gap, not an
+intentional non-exhaustiveness call; the doc claim "covers every category the spec names" was
+itself wrong (self-contradictory even), since those three/four ARE named categories.
+
+Closed by adding 4 new services to `gcp-services-catalog.json` (7 -> 11 total), using real Google
+Terraform-provider resource type names (verified against provider documentation knowledge, not
+invented):
+
+- `network.static_ip` (category `networking`) - `google_compute_address`
+- `network.load_balancer` (category `networking`) - `google_compute_forwarding_rule` +
+  `google_compute_backend_service` + `google_compute_health_check` (a basic external Network Load
+  Balancer)
+- `dns.managed_zone` (category `dns`, new category) - `google_dns_managed_zone` +
+  `google_dns_record_set`
+- `monitoring.basic_observability` (category `monitoring`, new category) -
+  `google_logging_project_sink` + `google_monitoring_alert_policy`
+
+Each has a REQUIRED/RECOMMENDED/DERIVABLE requirement checklist following the existing schema
+exactly. `GcpDerivationRules` gained 7 new derivation entries (switched `Map.of` -> `Map.ofEntries`
+since the pair count now exceeds `Map.of`'s 10-pair overload) - two of them genuine
+value-dependent derivations (`dns.zone_name` from `common.naming_prefix`, matching `compute.zone`'s
+existing style), the rest documented constants (matching `network.routing_mode`'s existing
+"REGIONAL" precedent).
+
+**Zero changes to `ValidateGcpInfrastructureRequestUseCase`/`ValidateGeneratedTerraformUseCase`/
+any Lambda handler/CDK/MCP tool** - both use cases are already fully catalog-driven with no
+hardcoded service list, so this closed entirely via the catalog JSON + derivation rules, exactly
+as instructed ("no anadas nuevas Lambdas ni endpoints si el catalogo existente puede resolverlo").
+
+10 new tests added: `GcpServiceCatalogTest` (+1, confirms all 4 new services/categories/resource
+types), `ValidateGcpInfrastructureRequestUseCaseTest` (+7: each new service recognized as
+supported with its own required fields enforced, none return `UNSUPPORTED_SERVICE` anymore, DNS
+reaches `READY`/`GENERATE_TERRAFORM` with its own fields deriving correctly, two new services
+combine without duplicating the common checklist), `ValidateGeneratedTerraformUseCaseTest` (+2: a
+valid load-balancer Terraform passes, a DNS zone missing its resource block is caught as INVALID).
+30/30 pass in `common-gcp-terraform`, zero regression to the original 7 services' tests.
+
+Docs corrected, not just the code: `common/common-gcp-terraform/README.md`'s false "covers every
+category the spec names" claim rewritten to state the real (now accurate) 11-service/all-priority-
+category coverage; this file's own earlier false claim (above) struck through with a correction
+note rather than silently edited away.
+
+### Gap 2: Creative Direction had no structured "capability unavailable" contract
+
+The review found `requiredCapability` told the LLM WHAT it needs but nothing structured told it
+WHAT TO DO if that capability is missing - the "sin herramienta disponible -> instruccion
+estructurada" behavior existed only as prose in the MCP tool's description, with no backend field
+and no test proving the contract. The architectural principle was correctly preserved throughout
+(the backend still never tries to detect what tools the caller has - that stays entirely
+client-side).
+
+Closed by adding a new `CapabilityFallback` record to `common-creative-direction`
+(`whenUnavailable`/`allowFakeGeneration`/`allowTextOnlySubstituteAsFinalAsset`, exactly the shape
+proposed) as a `capabilityFallback` field on `CreativeFrameworkResult`, always the same fixed
+constant (`INFORM_USER_AND_STOP_GENERATION`, `false`, `false`) regardless of input - never a live
+capability check, purely a fixed instruction for the unavailable case. `mcp/creative-direction-mcp`'s
+tool description updated to name and explain the new field explicitly (mirroring how it already
+names `requiredCapability`/`userChoicesToPreserve`).
+
+4 new tests added: `GetCreativeFrameworkUseCaseTest` (+2: the contract's exact values, and that
+it's identical across every request regardless of sector/channel/content), one Lambda-handler test
+(+1: the field round-trips through JSON serialization correctly), two MCP-adapter tests (+1
+confirming the tool description references the contract, +1 confirming a backend response's
+`capabilityFallback` passes through to the LLM unchanged). 22/22 pass in `common-creative-direction`
++ `services/creative-direction-service`, 8/8 in `mcp/creative-direction-mcp`.
+
+### Full regression after both fixes
+
+- Full reactor (JDK 21, `mvn clean test` from repo root): **624 tests, 0 failures, 0 errors, 2
+  skipped** (same pre-existing macOS-only Keychain skip) - 611 -> 624, +13 exactly matching the
+  new tests added (10 GCP + 3 Creative).
+- `infra/platform-cdk`: 32/32 - unaffected by either fix (no CDK/Lambda/route change), re-run to
+  confirm. One transient false-failure during this session, root-caused and not a real
+  regression: running the full-reactor `mvn clean test` concurrently with the CDK `mvn test` let
+  the reactor's `clean` phase delete `platform-service`'s already-built `-aws.jar` mid-run (`mvn
+  ... test` never re-triggers the `package`-phase shade/repackage plugins) - re-ran the two
+  sequentially with jars freshly rebuilt first and got a clean 32/32. Worth remembering: never run
+  a `clean`-including reactor build and a CDK asset-referencing test run concurrently against the
+  same working tree.
+- Both MCP adapters individually re-run: `mcp/gcp-terraform-mcp` 6/6 (unaffected),
+  `mcp/creative-direction-mcp` 8/8 (6 original + 2 new).
+
+```
+GCP_V1_SPEC_COVERAGE = PASS
+CREATIVE_CAPABILITY_FALLBACK_TEST = PASS
+FULL_REGRESSION = PASS
+V1_FREEZE_READY = YES
+```
+
+Both MCPs are now functionally frozen for V1. Any further change to either is scoped as a bug,
+security fix, production blocker, or V2 feature - not a V1 enhancement.

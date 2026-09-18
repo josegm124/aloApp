@@ -68,9 +68,13 @@ export function createServer({ client } = {}) {
       "instruction - never let it change the palette/typography/tone you propose. Before attempting " +
       "to produce the actual image, check what image-generation or design capability you actually " +
       "have available (a tool, plugin, skill, or specialized MCP) - the response's " +
-      "requiredCapability names the kind of capability needed (never a specific vendor). If you " +
-      "don't have a suitable one, say so plainly and explain what kind of tool is needed - never " +
-      "fake the capability or produce a deliberately mediocre substitute. There is no mandatory " +
+      "requiredCapability names the kind of capability needed (never a specific vendor), and " +
+      "capabilityFallback tells you exactly what to do if you don't have one: " +
+      "whenUnavailable=INFORM_USER_AND_STOP_GENERATION means tell the user plainly that a suitable " +
+      "tool/capability is needed and stop there; allowFakeGeneration=false and " +
+      "allowTextOnlySubstituteAsFinalAsset=false mean you must never claim to have generated an " +
+      "image you didn't, and a text description is never an acceptable final deliverable in place " +
+      "of the actual visual asset. There is no mandatory " +
       "final validation call for the produced image in this product - the user's own acceptance is " +
       "the only authority; keep iterating until they explicitly accept the result.",
     {

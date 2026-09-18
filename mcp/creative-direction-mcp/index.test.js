@@ -38,6 +38,37 @@ test("exposes exactly the one tool", async () => {
   );
 });
 
+test("tool description tells the LLM what to do when the required capability is unavailable", async () => {
+  const client = await connect(fakeClient(() => ({ success: true })));
+
+  const { tools } = await client.listTools();
+
+  const description = tools[0].description;
+  assert.match(description, /capabilityFallback/);
+  assert.match(description, /INFORM_USER_AND_STOP_GENERATION/);
+  assert.match(description, /never claim to have generated/);
+});
+
+test("a capabilityFallback contract from the backend passes through to the LLM unchanged", async () => {
+  const backend = fakeClient(() => ({
+    success: true,
+    data: {
+      requiredCapability: "IMAGE_GENERATION_OR_DESIGN_TOOL",
+      capabilityFallback: { whenUnavailable: "INFORM_USER_AND_STOP_GENERATION", allowFakeGeneration: false, allowTextOnlySubstituteAsFinalAsset: false },
+    },
+  }));
+  const client = await connect(backend);
+
+  const result = await client.callTool({ name: "get_creative_framework", arguments: { sector: "HEALTH", channel: "WEB" } });
+
+  const parsed = resultJson(result);
+  assert.deepEqual(parsed.data.capabilityFallback, {
+    whenUnavailable: "INFORM_USER_AND_STOP_GENERATION",
+    allowFakeGeneration: false,
+    allowTextOnlySubstituteAsFinalAsset: false,
+  });
+});
+
 test("get_creative_framework posts sector/channel/assetType and userExplicitChoices unchanged", async () => {
   const backend = fakeClient(() => ({ success: true, data: { sector: "CYBERSECURITY" } }));
   const client = await connect(backend);

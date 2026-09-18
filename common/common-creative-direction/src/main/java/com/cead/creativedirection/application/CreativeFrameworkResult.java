@@ -19,4 +19,5 @@ public record CreativeFrameworkResult(
         RecommendedFramework recommendedFramework,
         List<String> hardRules,
         List<String> softRecommendations,
-        String requiredCapability) {}
+        String requiredCapability,
+        CapabilityFallback capabilityFallback) {}
