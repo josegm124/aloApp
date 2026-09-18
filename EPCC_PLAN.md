@@ -2477,3 +2477,89 @@ credentials (AWS PROD access already confirmed same as DEV; Stripe Live-mode bus
 verification; a real Anthropic key; a real Google Cloud OAuth PROD client; real Mailchimp/Lusha
 test accounts; a dedicated Gmail test inbox; agreement on the single minimal real transaction's
 exact amount/product) before Production Acceptance itself can begin.
+
+## 25. Production Acceptance — preparation closure (2026-09-18, continued)
+
+Documentation-and-closure-only pass, re-verifying §24's own findings fresh and distinguishing DEV's
+diff from PROD's precisely, per explicit instruction. **No deploy, no AWS mutation, no secret/data
+change anywhere in this pass.**
+
+```
+PROD_SYNTH_STATUS = PASS
+PROD_DIFF_STATUS = PASS
+DEV_CONTEXT_COMPATIBILITY = PASS
+DEV_INFRA_DIFF_STATUS = CHANGES_PENDING_AUTHORIZATION
+PROD_DEPLOY_STATUS = NOT_AUTHORIZED
+DEV_DEPLOY_STATUS = NOT_AUTHORIZED
+```
+
+**Tests re-run fresh**: `platform-cdk` 32/32 (`mvn test`). Nothing outside `infra/platform-cdk` has
+changed since §23's own full regression (Java reactor 14/14 modules, Node 110/110, web apps 29/29
+unit + 12/12 Playwright, `platform-cdk` then 27/27) or since §24's CDK-prep work (`platform-cdk`
+then 32/32) - those results still hold unchanged. Python (`email-mcp`) remains
+`BLOCKED_BY_SANDBOX`, unrelated to this work.
+
+**DEV conceptual diff** (default context, `cdk diff` against the live `AloAppPlatformStack`) - two
+categories, kept explicitly separate:
+1. **Pre-existing, already-documented, non-functional noise (§12)**: `Code.S3Key` changes on every
+   Lambda function plus the corresponding `Lambda::Version`/`Alias` churn (13 `[-]`/13 `[+]`
+   `Lambda::Version`, ~46 `[~]` `Code`/`FunctionVersion` lines) - caused by rebuilding jars locally
+   during this session, not by anything semantic. `REPRODUCIBLE_BUILD=DOCUMENTED_DEBT` already
+   covers this; unchanged by today's work.
+2. **Real, reviewed, deliberate, NOT yet authorized**: `[-]` 2 alarms
+   (`LambdaErrorsAlarm`/`LambdaThrottlesAlarm`, the old account-wide aggregates) -> `[+]` 8 alarms
+   (`LambdaErrorsAlarm1..4`/`LambdaThrottlesAlarm1..4`, environment-scoped Math Expressions chunked
+   under CloudWatch's real 10-metric-per-expression limit). Zero IAM changes, zero table changes,
+   zero secret changes, zero other resources touched - confirmed via `grep` for
+   `IAM Statement Changes`/`IAM Policy Changes` in the dev diff output (absent) vs. present in the
+   prod diff (expected - prod's IAM is entirely new). `DEV_INFRA_DIFF_STATUS =
+   CHANGES_PENDING_AUTHORIZATION` - correctly captures "reviewed and understood, not yet applied,"
+   distinct from both `PASS` (nothing pending) and `FAIL` (something wrong).
+
+**PROD conceptual diff** (`-c environment=prod`, against the same live account - stack doesn't
+exist yet): 363 `[+]` (pure creation), 0 `[~]`, 0 `[-]`. Every resource is new - own DynamoDB
+tables, own Lambdas, own API Gateway, own Secrets Manager secrets (placeholders only), own S3
+buckets, own CloudFront distribution, own OpenSearch Serverless collection, own 10 CloudWatch
+alarms, own IAM roles (all new - `IAM Statement Changes` section present, exclusively additive).
+Nothing in `AloAppPlatformStack` (dev) is referenced, read, or altered - CDK diffs are scoped
+per-stack, and creating an entirely new, independently-named stack structurally cannot touch
+another one.
+
+### Proposed deploy commands (not executed - awaiting explicit authorization)
+
+**DEV only** (applies the 2-alarms-to-8-alarms change above; the jar-timestamp noise would also
+redeploy but is a no-op functionally):
+```bash
+cd infra/platform-cdk
+export AWS_PROFILE=aloapp-dev AWS_REGION=us-east-1
+export STRIPE_PRICE_MAILCHIMP=... STRIPE_PRICE_LUSHA=... STRIPE_PRICE_GMAIL=... STRIPE_PRICE_MEETING=... STRIPE_PRICE_FULL_BUNDLE=...  # current live DEV values
+export WEB_APP_ALLOWED_ORIGINS="http://localhost:5174,https://d3q9t1y1x7sqij.cloudfront.net"
+npx aws-cdk@2.1141.0 deploy --app "mvn -e -q compile exec:java" --outputs-file cdk-outputs.json
+# No -c environment flag - defaults to dev, targets AloAppPlatformStack only.
+```
+
+**PROD only** (first-ever deploy - creates `AloAppPlatformProdStack` from nothing; every secret
+still holds its CDK-generated placeholder until the user runs the Secrets bootstrap plan
+afterward):
+```bash
+cd infra/platform-cdk
+export AWS_PROFILE=aloapp-dev AWS_REGION=us-east-1
+export STRIPE_PRICE_MAILCHIMP=... STRIPE_PRICE_LUSHA=... STRIPE_PRICE_GMAIL=... STRIPE_PRICE_MEETING=... STRIPE_PRICE_FULL_BUNDLE=...  # real Stripe LIVE Price ids, once they exist
+export WEB_APP_ALLOWED_ORIGINS=http://localhost:5174  # placeholder until step G's real PROD CloudFront domain is known - redeploy once it is
+npx aws-cdk@2.1141.0 deploy --app "mvn -e -q compile exec:java" -c environment=prod --outputs-file cdk-outputs-prod.json
+```
+
+**Both** (two entirely separate commands, run one after the other - **never a single combined
+command**, since this stack's own `main()` synthesizes exactly one environment per invocation by
+design; "both" here means running the DEV command and the PROD command as two distinct, separately
+reviewed actions, each with its own `cdk diff` review immediately before it, not a bundled action):
+```bash
+# 1) Review dev's own diff again immediately before applying (state may have moved since this
+#    report), then the DEV command above.
+# 2) Separately, review prod's own diff again immediately before applying, then the PROD command
+#    above.
+```
+
+None of the three have been run. Each requires its own explicit go-ahead - the user's own repeated
+instruction this session (never mix DEV and PROD authorization, always a fresh diff review
+immediately before applying).

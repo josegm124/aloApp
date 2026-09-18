@@ -287,6 +287,55 @@ region/profile (`830814652644`/`us-east-1`/`aloapp-dev`) as two fully independen
 stacks, isolated by resource naming, not an account boundary - see `PlatformStack`'s own top-of-
 class javadoc for exactly how (`envName`/`envSecretName`, `-c environment=prod` context).
 
+#### Preparation closure status (2026-09-18, re-verified)
+
+```
+PROD_SYNTH_STATUS = PASS
+PROD_DIFF_STATUS = PASS
+DEV_CONTEXT_COMPATIBILITY = PASS
+DEV_INFRA_DIFF_STATUS = CHANGES_PENDING_AUTHORIZATION
+PROD_DEPLOY_STATUS = NOT_AUTHORIZED
+DEV_DEPLOY_STATUS = NOT_AUTHORIZED
+```
+
+- **`PROD_SYNTH_STATUS = PASS`**: `cdk synth -c environment=prod` succeeds, produces exactly
+  `AloAppPlatformProdStack.template.json` (never `AloAppPlatformStack`).
+- **`PROD_DIFF_STATUS = PASS`**: `cdk diff -c environment=prod` against the real, live AWS account
+  shows the new `AloAppPlatformProdStack` as 363 pure `[+]` (create) lines - zero `[~]`
+  (modify), zero `[-]` (delete/replace). A first deploy would create only new resources; nothing
+  DEV owns is referenced, read, or altered.
+- **`DEV_CONTEXT_COMPATIBILITY = PASS`**: the default context (no `-c environment` flag, exactly
+  what every prior `cdk synth`/`diff`/`deploy` this project has ever run) still resolves to
+  `AloAppPlatformStack` - confirmed via a fresh synth producing exactly that template - and every
+  physical resource name under it (`envName`/`envSecretName` with `environment="dev"`) is
+  byte-for-byte what it was before this preparation began. Locked in by 27 pre-existing
+  `PlatformStackTest` cases that still assert the exact same literal names, unmodified.
+- **`DEV_INFRA_DIFF_STATUS = CHANGES_PENDING_AUTHORIZATION`** (not `PASS`, not `FAIL` - a real,
+  reviewed, deliberately-not-yet-applied change): `cdk diff` with the default (dev) context is
+  **not** empty. Two, and only two, real (non-noise) resource-level changes:
+  - `[-] AWS::CloudWatch::Alarm LambdaErrorsAlarm` and `[-] ... LambdaThrottlesAlarm` (destroy)
+  - `[+]` 8 new alarms: `LambdaErrorsAlarm1..4` and `LambdaThrottlesAlarm1..4` (create)
+
+  **Why this exists**: CloudWatch hard-rejects a Math Expression alarm referencing more than 10
+  individual metrics (a real `ValidationError`, confirmed live, not assumed). Once `dev` and
+  `prod` share one AWS account, the *previous* design (one bare account-wide, no-`FunctionName`-
+  dimension Errors/Throttles metric per environment) would have silently summed **both**
+  environments' Lambda errors into a single number - `prod`'s own bug could trip `dev`'s alarm and
+  vice versa. The fix (environment-scoped Math Expression alarms, each naming only *this* stack's
+  own 34 functions by `FunctionName`, chunked into groups of ≤10 to stay under the API limit)
+  necessarily replaces `dev`'s existing 2 alarms with 8 more precisely-scoped ones - `dev` had
+  exactly the same latent cross-contamination risk `prod`'s own alarms needed fixing for, so the
+  correct fix touches both. **This is intentional and correct, not an accidental side effect of
+  PROD prep - and it is explicitly not authorized for deploy in this pass.** Everything else in a
+  default-context `cdk diff` is the already-documented, pre-existing, non-functional jar-timestamp
+  noise (§12 - `Code.S3Key` changes and their corresponding `Lambda::Version`/`Alias` churn on
+  every function, caused by rebuilding jars locally during this session, not by anything in this
+  preparation) - zero new tables, zero IAM changes, zero secret changes, zero other resources
+  touched.
+- **`PROD_DEPLOY_STATUS = NOT_AUTHORIZED`** / **`DEV_DEPLOY_STATUS = NOT_AUTHORIZED`**: no
+  `cdk deploy` has been run for either stack. See "Proposed deploy commands" below for exactly
+  what would be run for each, once authorized - not executed here.
+
 #### PROD config matrix
 
 Every environment-specific value, where it comes from in each environment, and whether it's
@@ -389,19 +438,74 @@ aws cloudformation describe-stacks --stack-name AloAppPlatformProdStack --profil
 # Then re-export WEB_APP_ALLOWED_ORIGINS (step E) with that real domain and redeploy (step F) so
 # checkout/portal redirects from the real PROD frontend aren't rejected.
 
-# H. Configure the Stripe LIVE webhook (§4) - register https://<PROD API Gateway domain>/prod/billing/webhook
-#    in the Stripe Dashboard (Live mode), subscribed to exactly the event list in §4, then
-#    put-secret-value the resulting whsec_... into aloapp/prod/platform/stripe-webhook-signing-secret.
+# H. Configure the Stripe LIVE webhook (§14.1):
+#    1. Stripe Dashboard -> Developers -> Webhooks -> Add endpoint (LIVE mode toggle on).
+#    2. Endpoint URL: https://<PROD API Gateway domain from step G>/prod/billing/webhook
+#    3. Select exactly these 7 events (matches ProcessStripeWebhookUseCase - no more, no fewer):
+#       checkout.session.completed, checkout.session.async_payment_succeeded,
+#       customer.subscription.created, customer.subscription.updated,
+#       customer.subscription.deleted, invoice.paid, invoice.payment_failed
+#    4. Stripe issues a whsec_... signing secret for THIS endpoint registration - store it:
+aws secretsmanager put-secret-value --secret-id aloapp/prod/platform/stripe-webhook-signing-secret --secret-string '<never typed in chat or committed>'
+#    5. Also store the LIVE restricted API key (rk_live_..., Customers/Checkout/Portal/
+#       Subscriptions - Write, nothing else) the same way, into aloapp/prod/platform/stripe-api-key.
+#    6. Create the 5 LIVE Products/Prices in the Stripe Dashboard (§14.1's exact list/amounts),
+#       then export their real price_... ids as STRIPE_PRICE_* (step E) before the next deploy.
 
-# I. Provider setup (§5-§7) - Google OAuth PROD client, Anthropic key, Mailchimp/Lusha test
-#    accounts - each documented below, none created by this session.
+# I. Provider setup - each of these is a real external account/credential step only the user can
+#    do; this session prepared exactly where each plugs in (§14.2-§14.4), created nothing:
+#    - Google Cloud OAuth PROD client (own project or a second client in the existing one) ->
+#      aloapp/prod/platform/google-oauth-client (JSON: {clientId, clientSecret}). Redirect URI is
+#      https://<PROD API Gateway domain>/prod/gmail/oauth/callback (known only after step F/G).
+#      Budget real time for Google's own app-verification review if using sensitive scopes.
+#    - Real Anthropic API key -> aloapp/prod/platform/meeting-llm-api-key. Model stays Claude
+#      Haiku 4.5 - no provider/model change during acceptance.
+#    - One real (non-sensitive) Mailchimp account + one real Lusha account with credits, for
+#      controlled acceptance testing only - connected later via the existing get_setup_link flow,
+#      no platform-wide credential needed for either.
 
-# J. Production acceptance - the full validation sequence in the original mega-directive (Stripe
-#    LIVE checkout, real provider calls, full E2E, failure paths, observability, security, cost,
-#    rollback readiness, cleanup, final regression) - not run until every prerequisite above is
-#    real and confirmed.
+# J. Production acceptance - only after every prerequisite above (B-I) is real and confirmed. The
+#    full sequence (not re-derived here - see the original mega-directive's own §2-§16 for the
+#    exact per-product/per-failure-mode checklist this refers to):
+#    1. Stripe LIVE: one minimal controlled real transaction (amount/product agreed with the user
+#       beforehand, never multiple real charges) - checkout, webhook, entitlement activation,
+#       portal, cancellation.
+#    2. Real provider acceptance: Mailchimp, Lusha (spends real credits - minimal, controlled),
+#       Gmail (dedicated test inbox), Meeting/Anthropic (real LLM smoke + cross-tenant isolation).
+#    3. Full production E2E: one production-acceptance user, register -> purchase -> entitlement
+#       -> MCP invocation -> usage increment -> portal -> logout/re-login -> cancellation.
+#    4. Failure-path acceptance: invalid/expired JWT, entitlement denial, provider 4xx/5xx,
+#       quota exceeded, duplicate webhook - structured errors, no leakage, no false audit success.
+#    5. Observability/security/cost review against the LIVE PROD stack specifically (not assumed
+#       from DEV's own already-passed review) - real alarms in OK state, real IAM/S3/secrets
+#       review, real AWS Budget/cost check.
+#    6. Acceptance-test data cleanup (classify KEEP/DELETE/REQUIRED_FOR_PROD, same discipline as
+#       §11's DEV cleanup - never delete evidence required for support/audit).
+#    7. Final regression + final documentation sync + final status block, matching this session's
+#       own closure pattern for Release Hardening.
 
-# K. Rollback - same mechanism as DEV's own rollback note above (CloudFormation's own rollback on
-#    a failed update; a bad-but-successful deploy is fixed by redeploying a known-good commit, not
-#    reverted) - scoped to AloAppPlatformProdStack only, never touches AloAppPlatformStack.
+# K. Rollback - prepared, never exercised (no incident was provoked to test it):
+#    - CloudFormation's own automatic rollback is the primary mechanism: a FAILED update reverts
+#      the stack to its prior state on its own (UPDATE_ROLLBACK_COMPLETE) - no action needed
+#      beyond investigating why it failed. Confirm with:
+aws cloudformation describe-stacks --stack-name AloAppPlatformProdStack --profile aloapp-dev --region us-east-1 --query "Stacks[0].StackStatus"
+#    - A deploy that SUCCEEDS but is behaviorally wrong has no faster path than a forward-fixing
+#      redeploy from the last known-good commit (rebuild that commit's jars/frontend - steps D, F)
+#      - there is no separate "previous Lambda version" rollback command, by design (no CD/auto-
+#        rollback pipeline exists anywhere in this project - see ci.yml's own comment on why).
+#    - Secret rotation procedure: put-secret-value with the new value, same secret name/ARN - every
+#      Lambda re-resolves the secret at cold start (no code redeploy needed for a pure rotation).
+#    - Stripe webhook rollback: re-point or delete the LIVE endpoint registration in the Stripe
+#      Dashboard directly - not a CDK-managed resource, no cdk deploy involved either way.
+#    - DynamoDB recovery: PAY_PER_REQUEST tables default to point-in-time recovery being available
+#      to enable (not yet enabled by this stack for either environment - a real, documented gap,
+#      not silently assumed present); every table's RemovalPolicy is RETAIN except the two
+#      deliberately-ephemeral ones (handoff bucket, setup-sessions/OAuth-state TTL tables) - a
+#      stack deletion never destroys user data by accident.
+#    - Meeting re-index strategy: original documents are retained in S3 (RemovalPolicy.RETAIN);
+#      OpenSearch Serverless itself has no built-in backup, so recovery from an index-level
+#      problem means re-running ingestion from the retained S3 originals, not a point-in-time
+#      restore - a real, documented limitation of the current design, not a gap introduced here.
+#    - Scoped to AloAppPlatformProdStack only in every case above - none of this ever touches
+#      AloAppPlatformStack (dev), and vice versa.
 ```
