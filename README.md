@@ -32,6 +32,26 @@ table/secret count written down anywhere in prose, including here — read
 `aws cloudformation describe-stacks --stack-name AloAppPlatformStack` (profile `aloapp-dev`,
 region `us-east-1`), for the real current count.
 
+**Current status (2026-09-18):** GCP Terraform Infrastructure Gate (`common-gcp-terraform`/
+`services/gcp-terraform-service`/`mcp/gcp-terraform-mcp`) — one of the two final new V1 products —
+is implemented and fully tested (unit, Lambda-handler, CDK synth/resource-count, MCP adapter), a
+sixth SaaS product alongside Mailchimp/Lusha/Gmail/Meeting/platform-service's own auth-billing. A
+stateless, deterministic backend gate (no provider credentials, no local mode) over a small, editable
+catalog of supported GCP services — see [`mcp/gcp-terraform-mcp/README.md`](mcp/gcp-terraform-mcp/README.md)
+and [`common/common-gcp-terraform/README.md`](common/common-gcp-terraform/README.md). Standalone
+paid product, deliberately not folded into the existing FULL_BUNDLE composition. **Not yet
+deployed** — CDK changes are code-complete and tested via synth, but no `cdk deploy` has run for
+this feature; see this feature's own termination report for exact status before deploying.
+
+Creative Direction / Visual Prompt Gate (`common-creative-direction`/`services/creative-direction-service`/
+`mcp/creative-direction-mcp`) — the second and last of the two final new V1 products — is also
+implemented and fully tested, a seventh SaaS product. Stateless: never generates, stores, or
+validates an image, prompt, or brief — it only completes a creative brief from a small catalog of
+abstract, per-sector design principles (never a specific brand's identity). See
+[`mcp/creative-direction-mcp/README.md`](mcp/creative-direction-mcp/README.md) and
+[`common/common-creative-direction/README.md`](common/common-creative-direction/README.md).
+Standalone paid product, same not-in-FULL_BUNDLE and not-yet-deployed status as GCP Terraform above.
+
 **Open, not a Stage 3/4 gap:** `aloapp/platform/google-oauth-client` remains a placeholder - a real
 Google Cloud OAuth client has not been provisioned, so live Gmail E2E against the real provider is
 blocked pending that. Real-provider validation for all three products (real Mailchimp account, real

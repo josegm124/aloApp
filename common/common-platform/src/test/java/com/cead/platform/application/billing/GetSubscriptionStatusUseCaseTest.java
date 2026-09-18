@@ -26,7 +26,7 @@ class GetSubscriptionStatusUseCaseTest {
         SubscriptionStatusView view = useCase.execute(userId);
 
         assertThat(view.subscription()).isNull();
-        assertThat(view.entitlements()).containsOnlyKeys("MAILCHIMP", "LUSHA", "GMAIL", "MEETING");
+        assertThat(view.entitlements()).containsOnlyKeys("MAILCHIMP", "LUSHA", "GMAIL", "MEETING", "GCP_TERRAFORM", "CREATIVE_DIRECTION");
         assertThat(view.entitlements().values()).allMatch(status -> status == EntitlementStatus.INACTIVE);
     }
 

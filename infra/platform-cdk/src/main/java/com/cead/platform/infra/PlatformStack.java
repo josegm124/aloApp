@@ -93,6 +93,13 @@ public class PlatformStack extends Stack {
             System.getProperty("lusha.lambda.jar", "../../services/lusha-service/target/lusha-service-1.0.0-aws.jar");
     private static final String MEETING_LAMBDA_JAR_PATH =
             System.getProperty("meeting.lambda.jar", "../../services/meeting-service/target/meeting-service-1.0.0-aws.jar");
+    private static final String GCP_TERRAFORM_LAMBDA_JAR_PATH =
+            System.getProperty(
+                    "gcpterraform.lambda.jar", "../../services/gcp-terraform-service/target/gcp-terraform-service-1.0.0-aws.jar");
+    private static final String CREATIVE_DIRECTION_LAMBDA_JAR_PATH =
+            System.getProperty(
+                    "creativedirection.lambda.jar",
+                    "../../services/creative-direction-service/target/creative-direction-service-1.0.0-aws.jar");
     private static final String WEB_APP_DIST_PATH = System.getProperty("webapp.dist", "../../web/aloapp-web/dist");
 
     /**
@@ -335,6 +342,11 @@ public class PlatformStack extends Stack {
         billingEnv.put("STRIPE_PRICE_GMAIL", envOrEmpty("STRIPE_PRICE_GMAIL"));
         billingEnv.put("STRIPE_PRICE_MEETING", envOrEmpty("STRIPE_PRICE_MEETING"));
         billingEnv.put("STRIPE_PRICE_FULL_BUNDLE", envOrEmpty("STRIPE_PRICE_FULL_BUNDLE"));
+        // GCP Terraform Infrastructure Gate / Creative Direction Gate: both standalone paid
+        // products, deliberately NOT folded into FULL_BUNDLE (closed pricing decision - see
+        // StripeProductCatalog's class javadoc).
+        billingEnv.put("STRIPE_PRICE_GCP_TERRAFORM", envOrEmpty("STRIPE_PRICE_GCP_TERRAFORM"));
+        billingEnv.put("STRIPE_PRICE_CREATIVE_DIRECTION", envOrEmpty("STRIPE_PRICE_CREATIVE_DIRECTION"));
 
         // snapStart=false for all 4: they make a real outbound call to api.stripe.com via
         // StripeApiGateway, and SnapStart's frozen-connection issue (see authLambda's javadoc)
@@ -866,6 +878,82 @@ public class PlatformStack extends Stack {
         meetingDocumentById.addMethod("DELETE", new LambdaIntegration(meetingDeleteDocumentFn), protectedRoute);
         meeting.addResource("ask").addMethod("POST", new LambdaIntegration(meetingAskFn), protectedRoute);
 
+        // ==================================================================================
+        // GCP Terraform Infrastructure Gate (one of V1's two final new products before the freeze):
+        // Web/MCP -> API Gateway -> JWT Authorizer -> GCP_TERRAFORM entitlement -> Lambda ->
+        // common-gcp-terraform's deterministic catalog/validators. Stateless, no provider
+        // integration (no third-party API key, no per-user secret, no integrationsTable grant),
+        // same shape as Gmail's own "SaaS-only, no local mode" Lambdas. Standalone paid product
+        // (closed pricing decision), deliberately NOT part of FULL_BUNDLE - see
+        // StripeProductCatalog's class javadoc.
+        // ==================================================================================
+        Map<String, String> gcpTerraformEnv = new HashMap<>();
+        gcpTerraformEnv.put("APP_PLATFORM_AWS_REGION", getRegion());
+        gcpTerraformEnv.put("APP_PLATFORM_AWS_CATALOG_ENTITLEMENTS_TABLE_NAME", entitlementsTable.getTableName());
+        gcpTerraformEnv.put("APP_PLATFORM_AWS_CATALOG_USAGE_TABLE_NAME", usageTable.getTableName());
+        gcpTerraformEnv.put("APP_PLATFORM_AWS_CATALOG_AUDIT_TABLE_NAME", auditTable.getTableName());
+        gcpTerraformEnv.put("SUBSCRIPTIONS_TABLE_NAME", subscriptionsTable.getTableName());
+        // Closed usage-policy decision: GCP_TERRAFORM_MONTHLY_REQUEST_LIMIT=500, matching the other
+        // standalone products' *_MONTHLY_REQUEST_LIMIT convention - materialized as IaC, never
+        // hardcoded into business logic. Only validate_generated_terraform (the one metered route)
+        // ever reads this - see that handler's javadoc for why the other two are non-metered.
+        gcpTerraformEnv.put("GCP_TERRAFORM_MONTHLY_REQUEST_LIMIT", "500");
+
+        Function gcpTerraformServicesFn =
+                gcpTerraformLambda("GcpTerraformServicesFunction", "GetSupportedGcpServicesLambdaHandler", gcpTerraformEnv, 15);
+        Function gcpTerraformValidateRequestFn =
+                gcpTerraformLambda(
+                        "GcpTerraformValidateRequestFunction", "ValidateGcpInfrastructureRequestLambdaHandler", gcpTerraformEnv, 15);
+        Function gcpTerraformValidateTerraformFn =
+                gcpTerraformLambda(
+                        "GcpTerraformValidateTerraformFunction", "ValidateGeneratedTerraformLambdaHandler", gcpTerraformEnv, 30);
+
+        for (Function fn : new Function[] {gcpTerraformServicesFn, gcpTerraformValidateRequestFn, gcpTerraformValidateTerraformFn}) {
+            entitlementsTable.grantReadData(fn);
+            auditTable.grantWriteData(fn);
+        }
+        // Only the final deliverable gate is usage-metered - see
+        // ValidateGeneratedTerraformLambdaHandler's javadoc for why the other two (catalog lookup,
+        // iterative completeness checks) are not.
+        usageTable.grantReadWriteData(gcpTerraformValidateTerraformFn);
+        subscriptionsTable.grantReadData(gcpTerraformValidateTerraformFn);
+
+        Resource gcpTerraform = api.getRoot().addResource("gcp-terraform");
+        gcpTerraform.addResource("services").addMethod("GET", new LambdaIntegration(gcpTerraformServicesFn), protectedRoute);
+        gcpTerraform.addResource("validate-request").addMethod("POST", new LambdaIntegration(gcpTerraformValidateRequestFn), protectedRoute);
+        gcpTerraform.addResource("validate-terraform").addMethod("POST", new LambdaIntegration(gcpTerraformValidateTerraformFn), protectedRoute);
+
+        // ==================================================================================
+        // Creative Direction / Visual Prompt Gate (the second of V1's two final new products before
+        // the freeze): Web/MCP -> API Gateway -> JWT Authorizer -> CREATIVE_DIRECTION entitlement ->
+        // Lambda -> common-creative-direction's deterministic catalog. Stateless, no provider
+        // integration, no image generation of any kind - same shape as the GCP Terraform Gate above.
+        // One tool, one Lambda: get_creative_framework is this product's only business action, so
+        // unlike GCP Terraform it is metered on every call (see that handler's own javadoc).
+        // Standalone paid product (closed pricing decision), deliberately NOT part of FULL_BUNDLE -
+        // see StripeProductCatalog's class javadoc.
+        // ==================================================================================
+        Map<String, String> creativeDirectionEnv = new HashMap<>();
+        creativeDirectionEnv.put("APP_PLATFORM_AWS_REGION", getRegion());
+        creativeDirectionEnv.put("APP_PLATFORM_AWS_CATALOG_ENTITLEMENTS_TABLE_NAME", entitlementsTable.getTableName());
+        creativeDirectionEnv.put("APP_PLATFORM_AWS_CATALOG_USAGE_TABLE_NAME", usageTable.getTableName());
+        creativeDirectionEnv.put("APP_PLATFORM_AWS_CATALOG_AUDIT_TABLE_NAME", auditTable.getTableName());
+        creativeDirectionEnv.put("SUBSCRIPTIONS_TABLE_NAME", subscriptionsTable.getTableName());
+        // Closed usage-policy decision: CREATIVE_DIRECTION_MONTHLY_REQUEST_LIMIT=500, matching
+        // GCP_TERRAFORM's own limit - materialized as IaC, never hardcoded into business logic.
+        creativeDirectionEnv.put("CREATIVE_DIRECTION_MONTHLY_REQUEST_LIMIT", "500");
+
+        Function creativeDirectionFrameworkFn =
+                creativeDirectionLambda("CreativeDirectionFrameworkFunction", "GetCreativeFrameworkLambdaHandler", creativeDirectionEnv, 15);
+
+        entitlementsTable.grantReadData(creativeDirectionFrameworkFn);
+        auditTable.grantWriteData(creativeDirectionFrameworkFn);
+        usageTable.grantReadWriteData(creativeDirectionFrameworkFn);
+        subscriptionsTable.grantReadData(creativeDirectionFrameworkFn);
+
+        Resource creativeDirection = api.getRoot().addResource("creative-direction");
+        creativeDirection.addResource("framework").addMethod("POST", new LambdaIntegration(creativeDirectionFrameworkFn), protectedRoute);
+
         // Release hardening §3.3: aloapp-web's DEV hosting. Static SPA build only - no server, no
         // secrets baked in (VITE_API_BASE_URL is a public API endpoint, already the code's own
         // default - see ApiClient.ts), so this needs nothing from commonEnv/billingEnv above.
@@ -886,7 +974,8 @@ public class PlatformStack extends Stack {
                         gmailMessagesFn, gmailMessageByIdFn, gmailSearchFn, gmailConnectFn, gmailDisconnectFn,
                         gmailCallbackFn, lushaUsageFn, lushaSearchFn, lushaRevealQuoteFn, lushaRevealFn, lushaExportFn,
                         meetingAskFn, meetingIngestFn, meetingRequestUploadFn, meetingListDocumentsFn,
-                        meetingDocumentStatusFn, meetingDeleteDocumentFn, meetingEmbeddingFn);
+                        meetingDocumentStatusFn, meetingDeleteDocumentFn, meetingEmbeddingFn, gcpTerraformServicesFn,
+                        gcpTerraformValidateRequestFn, gcpTerraformValidateTerraformFn, creativeDirectionFrameworkFn);
         observability(api, stripeWebhookFn, allFunctions);
     }
 
@@ -1222,6 +1311,28 @@ public class PlatformStack extends Stack {
                 .handler("com.cead.meeting.lambda." + handlerSimpleClassName + "::handleRequest")
                 .code(Code.fromAsset(MEETING_LAMBDA_JAR_PATH))
                 .memorySize(memoryMb)
+                .timeout(Duration.seconds(timeoutSeconds))
+                .environment(env)
+                .build();
+    }
+
+    private Function gcpTerraformLambda(String id, String handlerSimpleClassName, Map<String, String> env, int timeoutSeconds) {
+        return Function.Builder.create(this, id)
+                .runtime(Runtime.JAVA_17)
+                .handler("com.cead.gcpterraform.lambda." + handlerSimpleClassName + "::handleRequest")
+                .code(Code.fromAsset(GCP_TERRAFORM_LAMBDA_JAR_PATH))
+                .memorySize(512)
+                .timeout(Duration.seconds(timeoutSeconds))
+                .environment(env)
+                .build();
+    }
+
+    private Function creativeDirectionLambda(String id, String handlerSimpleClassName, Map<String, String> env, int timeoutSeconds) {
+        return Function.Builder.create(this, id)
+                .runtime(Runtime.JAVA_17)
+                .handler("com.cead.creativedirection.lambda." + handlerSimpleClassName + "::handleRequest")
+                .code(Code.fromAsset(CREATIVE_DIRECTION_LAMBDA_JAR_PATH))
+                .memorySize(512)
                 .timeout(Duration.seconds(timeoutSeconds))
                 .environment(env)
                 .build();

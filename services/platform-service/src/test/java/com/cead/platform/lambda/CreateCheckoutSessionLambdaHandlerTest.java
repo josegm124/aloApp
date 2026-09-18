@@ -26,7 +26,8 @@ class CreateCheckoutSessionLambdaHandlerTest {
     private final InMemorySubscriptionRepository subscriptions = new InMemorySubscriptionRepository();
     private final FakeStripeGateway stripeGateway = new FakeStripeGateway();
     private final StripeProductCatalog catalog =
-            new StripeProductCatalog("price_mailchimp", "price_lusha", "price_gmail", "price_meeting", "price_bundle");
+            new StripeProductCatalog(
+                    "price_mailchimp", "price_lusha", "price_gmail", "price_meeting", "price_bundle", "price_gcp_terraform", "price_creative_direction");
     private final CreateCheckoutSessionUseCase useCase =
             new CreateCheckoutSessionUseCase(subscriptions, stripeGateway, catalog, new AllowedRedirectOrigins(Set.of("https://a")), clock);
     private final InMemoryUserRepository users = new InMemoryUserRepository();

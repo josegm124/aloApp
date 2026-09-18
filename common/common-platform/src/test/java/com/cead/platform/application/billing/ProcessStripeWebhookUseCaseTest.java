@@ -39,7 +39,8 @@ class ProcessStripeWebhookUseCaseTest {
         audit = new InMemoryAuditRepository();
         stripeGateway = new FakeStripeGateway();
         StripeProductCatalog catalog =
-                new StripeProductCatalog("price_mailchimp", "price_lusha", "price_gmail", "price_meeting", "price_bundle");
+                new StripeProductCatalog(
+                        "price_mailchimp", "price_lusha", "price_gmail", "price_meeting", "price_bundle", "price_gcp_terraform", "price_creative_direction");
         useCase = new ProcessStripeWebhookUseCase(stripeGateway, stripeEvents, subscriptions, entitlements, catalog, audit, CLOCK);
         userId = UserId.generate();
         stripeGateway.registerCustomer(userId, CUSTOMER_ID);
@@ -141,12 +142,36 @@ class ProcessStripeWebhookUseCaseTest {
     }
 
     @Test
-    void fullBundleGrantsEveryIndividualProduct() {
+    void fullBundleGrantsEveryBundleProductButNeitherGcpTerraformNorCreativeDirection() {
         useCase.execute(subscriptionEventPayload("evt_3", "customer.subscription.updated", "active", "price_bundle"), "sig", "whsec_test");
 
         for (String product : java.util.List.of("MAILCHIMP", "LUSHA", "GMAIL", "MEETING")) {
             assertThat(entitlements.find(userId, product)).contains(new Entitlement(userId, product, EntitlementStatus.ACTIVE));
         }
+        // GCP_TERRAFORM/CREATIVE_DIRECTION are standalone paid products, deliberately not part of
+        // FULL_BUNDLE - see StripeProductCatalog's class javadoc.
+        assertThat(entitlements.find(userId, "GCP_TERRAFORM")).contains(new Entitlement(userId, "GCP_TERRAFORM", EntitlementStatus.INACTIVE));
+        assertThat(entitlements.find(userId, "CREATIVE_DIRECTION"))
+                .contains(new Entitlement(userId, "CREATIVE_DIRECTION", EntitlementStatus.INACTIVE));
+    }
+
+    @Test
+    void aStandaloneGcpTerraformSubscriptionIsActuallySyncedNotJustTheOriginalFourProducts() {
+        useCase.execute(
+                subscriptionEventPayload("evt_gcp_terraform", "customer.subscription.updated", "active", "price_gcp_terraform"), "sig", "whsec_test");
+
+        assertThat(entitlements.find(userId, "GCP_TERRAFORM")).contains(new Entitlement(userId, "GCP_TERRAFORM", EntitlementStatus.ACTIVE));
+    }
+
+    @Test
+    void aStandaloneCreativeDirectionSubscriptionIsActuallySynced() {
+        useCase.execute(
+                subscriptionEventPayload("evt_creative_direction", "customer.subscription.updated", "active", "price_creative_direction"),
+                "sig",
+                "whsec_test");
+
+        assertThat(entitlements.find(userId, "CREATIVE_DIRECTION"))
+                .contains(new Entitlement(userId, "CREATIVE_DIRECTION", EntitlementStatus.ACTIVE));
     }
 
     @Test

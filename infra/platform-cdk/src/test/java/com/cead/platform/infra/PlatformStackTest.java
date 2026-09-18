@@ -53,7 +53,7 @@ class PlatformStackTest {
     }
 
     @Test
-    void createsThirtySevenLambdaFunctions() {
+    void createsFortyOneLambdaFunctions() {
         Template template = synthesize();
         // register, login, refresh, logout, authorizer (F002) + mailchimp export, import (F003) +
         // 7 gmail functions (F004): accounts, messages, message-by-id, search, connect,
@@ -62,20 +62,22 @@ class PlatformStackTest {
         // 5 Block C functions: checkout, manage-products, portal, webhook, get-subscription-status
         // (the last one added for Web V1's "view current plan" screen) + 6 Meeting V1 functions:
         // ask, ingest (S3-triggered), request-upload, list-documents, document-status,
-        // delete-document + 1 Meeting embedding function (DockerImageFunction, container image) =
-        // 34 of "ours" + 3 CDK-provisioned singleton custom-resource Lambdas: D5's handoff bucket
-        // (first S3 bucket to use autoDeleteObjects(true) - CDK backs that with its own shared
-        // Lambda that empties the bucket on stack deletion, so cdk destroy never fails or leaves
-        // an orphaned non-empty bucket behind) + Meeting's meetingDocumentsBucket.addEventNotification
-        // (first bucket->Lambda S3 event trigger in this stack - CDK backs that with its own
-        // shared BucketNotificationsHandler custom resource, which calls S3's
-        // PutBucketNotificationConfiguration API at deploy time since CloudFormation has no native
-        // way to express this) + webAppHosting's BucketDeployment (§3.3 - CDK's own singleton
-        // "CustomCDKBucketDeployment..." Lambda that syncs dist/ into the bucket and invalidates
-        // CloudFront on every deploy; webAppBucket itself reuses the same autoDeleteObjects handler
-        // as the D5 bucket above, one shared Lambda regardless of how many buckets use it, so it
-        // adds no additional count here).
-        template.resourceCountIs("AWS::Lambda::Function", 37);
+        // delete-document + 1 Meeting embedding function (DockerImageFunction, container image) +
+        // 3 GCP Terraform Infrastructure Gate functions: services, validate-request,
+        // validate-terraform + 1 Creative Direction Gate function: framework (the two final new V1
+        // products) = 38 of "ours" + 3 CDK-provisioned singleton custom-resource Lambdas: D5's
+        // handoff bucket (first S3 bucket to use autoDeleteObjects(true) - CDK backs that with its
+        // own shared Lambda that empties the bucket on stack deletion, so cdk destroy never fails
+        // or leaves an orphaned non-empty bucket behind) + Meeting's
+        // meetingDocumentsBucket.addEventNotification (first bucket->Lambda S3 event trigger in
+        // this stack - CDK backs that with its own shared BucketNotificationsHandler custom
+        // resource, which calls S3's PutBucketNotificationConfiguration API at deploy time since
+        // CloudFormation has no native way to express this) + webAppHosting's BucketDeployment
+        // (§3.3 - CDK's own singleton "CustomCDKBucketDeployment..." Lambda that syncs dist/ into
+        // the bucket and invalidates CloudFront on every deploy; webAppBucket itself reuses the
+        // same autoDeleteObjects handler as the D5 bucket above, one shared Lambda regardless of
+        // how many buckets use it, so it adds no additional count here).
+        template.resourceCountIs("AWS::Lambda::Function", 41);
     }
 
     @Test
@@ -158,8 +160,11 @@ class PlatformStackTest {
         // checkout, products, portal, subscription (GET, Web V1) - all four protected; webhook is
         // deliberately public, see eightRoutesRemainPublic. Meeting V1: documents (POST, GET),
         // documents/{documentId} (GET, DELETE), ask (POST) - all five protected, none public
-        // (meetingIngestFn is S3-triggered, never fronted by API Gateway at all).
-        assertThat(customAuthMethods).hasSize(23);
+        // (meetingIngestFn is S3-triggered, never fronted by API Gateway at all). GCP Terraform
+        // Infrastructure Gate: services (GET), validate-request (POST), validate-terraform (POST)
+        // - all three protected, none public (stateless, no OAuth callback of its own). Creative
+        // Direction Gate: framework (POST) - protected, no public route of its own either.
+        assertThat(customAuthMethods).hasSize(27);
     }
 
     @Test
@@ -687,12 +692,14 @@ class PlatformStackTest {
      * but Lambda Errors/Throttles are each now chunked into ceil(functionCount/10) Math-Expression
      * alarms - CloudWatch hard-rejects more than 10 metrics in one Math Expression (confirmed live
      * via a real ValidationError), and a per-environment scoped alarm (required once dev/prod share
-     * one AWS account) needs one metric per function, not a bare account-wide aggregate. 34 of
-     * "ours" (see createsThirtySevenLambdaFunctions's own count, which also includes 3 CDK
+     * one AWS account) needs one metric per function, not a bare account-wide aggregate. 38 of
+     * "ours" (see createsFortyOneLambdaFunctions's own count, which also includes 3 CDK
      * framework-internal Lambdas not part of this list) -> 4 chunks each for Errors/Throttles
-     * (10+10+10+4) + 1 ApiGateway5xx + 1 StripeWebhookFailures = 10 alarms total. This count moves
-     * in lockstep with the function list built in the constructor - update both if a function is
-     * ever added.
+     * (10+10+10+8) + 1 ApiGateway5xx + 1 StripeWebhookFailures = 10 alarms total - still 4 chunks
+     * (ceil(38/10) == ceil(34/10)), so adding GCP Terraform's 3 functions and Creative Direction's
+     * 1 function didn't change this total. This count moves in lockstep with the function list
+     * built in the constructor - update both if
+     * a function is ever added.
      */
     @Test
     void createsExactlyTenCloudWatchAlarms() {
@@ -837,7 +844,7 @@ class PlatformStackTest {
     void prodCreatesTheSameResourceShapeAsDevJustWithItsOwnNames() {
         Template template = synthesizeProd();
         template.resourceCountIs("AWS::DynamoDB::Table", 11);
-        template.resourceCountIs("AWS::Lambda::Function", 37);
+        template.resourceCountIs("AWS::Lambda::Function", 41);
         template.resourceCountIs("AWS::SecretsManager::Secret", 5);
         template.resourceCountIs("AWS::CloudWatch::Alarm", 10);
         template.resourceCountIs("AWS::S3::Bucket", 3);

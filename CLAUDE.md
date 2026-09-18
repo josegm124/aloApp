@@ -57,13 +57,40 @@ not a fifth domain that talks to the other four, it's an opt-in shared layer eac
   §11 describes: a single-tenant, no-auth demo over one fixed OpenSearch-on-Docker instance, kept
   running and untouched. Never assume a "knowledge" reference and a "meeting" reference are the
   same code — check which module before changing either.
+- **GCP Terraform Infrastructure Gate is a sixth product domain**, added 2026-09-18 as one of the
+  two final new V1 products before the freeze: `common/common-gcp-terraform`,
+  `services/gcp-terraform-service`, `mcp/gcp-terraform-mcp`. Stateless and deterministic — no
+  provider credentials (it never calls GCP), no local mode, same "SaaS-only" shape as Gmail. A
+  small, editable JSON catalog (`common-gcp-terraform/src/main/resources/gcp-services-catalog.json`)
+  backs two backend-authoritative checks (completeness of a request, structural validity of
+  generated Terraform) that a calling LLM uses as a gate — the LLM does the actual Terraform
+  authoring, this product never generates or stores Terraform itself. Standalone paid product,
+  deliberately **not** part of FULL_BUNDLE — see `StripeProductCatalog`'s class javadoc for why
+  `INDIVIDUAL_PRODUCTS` and `BUNDLE_PRODUCTS` are now two different sets. See
+  `common/common-gcp-terraform/README.md` and `mcp/gcp-terraform-mcp/README.md` for full detail.
+- **Creative Direction / Visual Prompt Gate is a seventh product domain**, added 2026-09-18 as the
+  second and last of the two final new V1 products before the freeze:
+  `common/common-creative-direction`, `services/creative-direction-service`,
+  `mcp/creative-direction-mcp`. Stateless and deterministic — no provider credentials, no image
+  generation of any kind, no local mode, same "SaaS-only" shape as GCP Terraform/Gmail. A small,
+  editable JSON catalog (`common-creative-direction/src/main/resources/creative-sectors-catalog.json`)
+  of abstract, general design principles per sector (`CYBERSECURITY`/`HEALTH`/`ART_CULTURE`) backs
+  its one tool, `get_creative_framework` — the calling LLM does the actual creative brief/image
+  generation, this product never creates or stores an image, prompt, or brief. Two hard rules:
+  explicit user choices always win over catalog suggestions, and a brand named in the user's content
+  is never treated as a visual-identity instruction. Standalone paid product, deliberately **not**
+  part of FULL_BUNDLE, same `StripeProductCatalog` split as GCP Terraform. See
+  `common/common-creative-direction/README.md` and `mcp/creative-direction-mcp/README.md` for full
+  detail.
 - **MCP over the platform**: `mcp/mailchimp-mcp`, `mcp/lusha-mcp`, and `mcp/knowledge-mcp` each
   support an `ALOAPP_MODE=local|saas` env var — `local` (the default) talks to their own paired
   local REST service exactly as §1-12 describes, `saas` talks to the deployed SaaS Lambda API
   instead (for `knowledge-mcp`, `saas` mode is a **completely different product** underneath —
-  Meeting V1, not `knowledge-retrieval-service` — see the note below). `mcp/gmail-mcp` has no
-  `local` mode at all, consistent with Gmail only existing as a SaaS product. See
-  `mcp/shared/README.md` for the shared session/auth mechanism every adapter uses in `saas` mode.
+  Meeting V1, not `knowledge-retrieval-service` — see the note below). `mcp/gmail-mcp`,
+  `mcp/gcp-terraform-mcp`, and `mcp/creative-direction-mcp` have no `local` mode at all, consistent
+  with each only existing as a SaaS product. See `mcp/shared/README.md` for the shared session/auth
+  mechanism every adapter uses in
+  `saas` mode.
 - Full status, resource counts, and stage-closure history: `README.md`'s top banner,
   `infra/platform-cdk/README.md`, and `EPCC_PLAN.md`/`epcc-progress.md` — don't duplicate or
   re-derive that history here, and don't rewrite it; append/correct going forward instead.

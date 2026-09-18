@@ -36,7 +36,8 @@ class StripeWebhookLambdaHandlerTest {
     private final InMemoryEntitlementRepository entitlements = new InMemoryEntitlementRepository();
     private final InMemoryAuditRepository audit = new InMemoryAuditRepository();
     private final StripeProductCatalog catalog =
-            new StripeProductCatalog("price_mailchimp", "price_lusha", "price_gmail", "price_meeting", "price_bundle");
+            new StripeProductCatalog(
+                    "price_mailchimp", "price_lusha", "price_gmail", "price_meeting", "price_bundle", "price_gcp_terraform", "price_creative_direction");
     private final ProcessStripeWebhookUseCase useCase =
             new ProcessStripeWebhookUseCase(stripeGateway, stripeEvents, subscriptions, entitlements, catalog, audit, CLOCK);
     private final StripeWebhookLambdaHandler handler = new StripeWebhookLambdaHandler(useCase, WEBHOOK_SECRET);

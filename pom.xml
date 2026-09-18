@@ -61,6 +61,8 @@
         <module>common/common-platform</module>
         <module>common/common-gmail</module>
         <module>common/common-meeting</module>
+        <module>common/common-gcp-terraform</module>
+        <module>common/common-creative-direction</module>
         <module>services/mailchimp-service</module>
         <module>services/lusha-service</module>
         <module>services/knowledge-backend</module>
@@ -68,5 +70,7 @@
         <module>services/platform-service</module>
         <module>services/gmail-service</module>
         <module>services/meeting-service</module>
+        <module>services/gcp-terraform-service</module>
+        <module>services/creative-direction-service</module>
     </modules>
 </project>

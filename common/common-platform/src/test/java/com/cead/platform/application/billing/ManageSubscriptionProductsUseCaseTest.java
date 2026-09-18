@@ -30,7 +30,8 @@ class ManageSubscriptionProductsUseCaseTest {
     void setUp() {
         subscriptions = new InMemorySubscriptionRepository();
         stripeGateway = new FakeStripeGateway();
-        catalog = new StripeProductCatalog("price_mailchimp", "price_lusha", "price_gmail", "price_meeting", "price_bundle");
+        catalog = new StripeProductCatalog(
+                "price_mailchimp", "price_lusha", "price_gmail", "price_meeting", "price_bundle", "price_gcp_terraform", "price_creative_direction");
         useCase = new ManageSubscriptionProductsUseCase(subscriptions, stripeGateway, catalog);
         userId = UserId.generate();
     }

@@ -188,7 +188,9 @@ final class PlatformDependencies {
                         System.getenv("STRIPE_PRICE_LUSHA"),
                         System.getenv("STRIPE_PRICE_GMAIL"),
                         System.getenv("STRIPE_PRICE_MEETING"),
-                        System.getenv("STRIPE_PRICE_FULL_BUNDLE"));
+                        System.getenv("STRIPE_PRICE_FULL_BUNDLE"),
+                        System.getenv("STRIPE_PRICE_GCP_TERRAFORM"),
+                        System.getenv("STRIPE_PRICE_CREATIVE_DIRECTION"));
         SubscriptionRepository subscriptionRepository = new DynamoDbSubscriptionRepository(enhancedClient, System.getenv("SUBSCRIPTIONS_TABLE_NAME"));
         StripeEventRepository stripeEventRepository = new DynamoDbStripeEventRepository(enhancedClient, System.getenv("STRIPE_EVENTS_TABLE_NAME"));
         // Closes a real open-redirect gap (Web V1's first live use): fails closed on purpose - an

@@ -1,0 +1,340 @@
+{
+  "catalogVersion": "v1",
+  "commonRequirements": [
+    {
+      "id": "common.project_id",
+      "label": "GCP project ID",
+      "reason": "Every Terraform GCP resource must be scoped to a project - the provider block and most resources require it explicitly.",
+      "expectedType": "string",
+      "example": "acme-prod-472819",
+      "whereToFindIt": ["Google Cloud Console project selector", "Internal infrastructure documentation"],
+      "classification": "REQUIRED"
+    },
+    {
+      "id": "common.region",
+      "label": "GCP region",
+      "reason": "Regional resources (subnets, Cloud SQL, some load balancers) need an explicit region - it cannot be safely assumed.",
+      "expectedType": "string",
+      "example": "us-central1",
+      "whereToFindIt": ["Google Cloud region/zone documentation", "Internal infrastructure documentation"],
+      "classification": "REQUIRED"
+    },
+    {
+      "id": "common.environment",
+      "label": "Environment name",
+      "reason": "Naming, tagging, and lifecycle rules typically differ by environment (dev/staging/prod) - required to avoid ambiguous or colliding resource names.",
+      "expectedType": "string",
+      "example": "prod",
+      "whereToFindIt": ["Internal infrastructure/naming documentation"],
+      "classification": "REQUIRED"
+    },
+    {
+      "id": "common.naming_prefix",
+      "label": "Resource naming prefix",
+      "reason": "Most GCP resource names must be globally or project-unique - a consistent prefix avoids collisions and matches corporate naming standards.",
+      "expectedType": "string",
+      "example": "acme-core",
+      "whereToFindIt": ["Internal naming convention documentation"],
+      "classification": "REQUIRED"
+    },
+    {
+      "id": "common.labels",
+      "label": "Resource labels/tags",
+      "reason": "Labels support cost allocation, ownership tracking, and automated policy enforcement - not strictly required to deploy, but strongly recommended.",
+      "expectedType": "object",
+      "example": "{\"team\": \"platform\", \"cost-center\": \"1234\"}",
+      "whereToFindIt": ["Internal tagging/labeling policy documentation"],
+      "classification": "RECOMMENDED"
+    },
+    {
+      "id": "common.owner",
+      "label": "Resource owner",
+      "reason": "An identifiable owner (team or individual) simplifies incident response and cost accountability.",
+      "expectedType": "string",
+      "example": "platform-team@acme.com",
+      "whereToFindIt": ["Internal ownership/on-call documentation"],
+      "classification": "RECOMMENDED"
+    }
+  ],
+  "services": [
+    {
+      "id": "network.vpc",
+      "category": "networking",
+      "label": "VPC Network",
+      "description": "A custom-mode VPC network - the foundation most other networking resources attach to.",
+      "terraformResourceTypes": ["google_compute_network"],
+      "requirements": [
+        {
+          "id": "network.vpc_name",
+          "label": "VPC name",
+          "reason": "Required to reference the target network from every other resource attached to it.",
+          "expectedType": "string",
+          "example": "acme-core-vpc",
+          "whereToFindIt": ["Internal infrastructure documentation", "Google Cloud project VPC list"],
+          "classification": "REQUIRED"
+        },
+        {
+          "id": "network.auto_create_subnetworks",
+          "label": "Auto-create subnetworks",
+          "reason": "Determines whether GCP auto-creates one subnet per region (legacy-mode-like) or the network starts empty for explicit subnet control - most production designs want this off.",
+          "expectedType": "boolean",
+          "example": "false",
+          "whereToFindIt": ["Google Cloud VPC documentation"],
+          "classification": "RECOMMENDED"
+        },
+        {
+          "id": "network.routing_mode",
+          "label": "Dynamic routing mode",
+          "reason": "Determines whether Cloud Router routes are visible network-wide (GLOBAL) or per-region (REGIONAL) - derived to REGIONAL, the safer/more common default, unless corrected.",
+          "expectedType": "string",
+          "example": "REGIONAL",
+          "whereToFindIt": ["Google Cloud VPC routing documentation"],
+          "classification": "DERIVABLE"
+        }
+      ]
+    },
+    {
+      "id": "network.subnet",
+      "category": "networking",
+      "label": "Subnet",
+      "description": "A regional subnet within a VPC.",
+      "terraformResourceTypes": ["google_compute_subnetwork"],
+      "requirements": [
+        {
+          "id": "network.subnet_cidr",
+          "label": "Subnet CIDR range",
+          "reason": "The subnet's own IP range - cannot be safely assumed, must not overlap other subnets in the same network.",
+          "expectedType": "string",
+          "example": "10.10.0.0/24",
+          "whereToFindIt": ["Internal IP address management (IPAM) documentation"],
+          "classification": "REQUIRED"
+        },
+        {
+          "id": "network.subnet_region",
+          "label": "Subnet region",
+          "reason": "Subnets are regional resources - derived directly from the already-confirmed common.region unless the user specifies a different region for this subnet.",
+          "expectedType": "string",
+          "example": "us-central1",
+          "whereToFindIt": ["Derived from common.region"],
+          "classification": "DERIVABLE"
+        },
+        {
+          "id": "network.private_ip_google_access",
+          "label": "Private Google Access",
+          "reason": "Lets resources without external IPs reach Google APIs - commonly wanted, not strictly required.",
+          "expectedType": "boolean",
+          "example": "true",
+          "whereToFindIt": ["Google Cloud VPC documentation"],
+          "classification": "RECOMMENDED"
+        }
+      ]
+    },
+    {
+      "id": "network.firewall_rule",
+      "category": "networking",
+      "label": "Firewall rule",
+      "description": "A VPC firewall rule.",
+      "terraformResourceTypes": ["google_compute_firewall"],
+      "requirements": [
+        {
+          "id": "network.firewall_direction",
+          "label": "Direction",
+          "reason": "INGRESS vs EGRESS fundamentally changes what the rule controls - cannot be assumed.",
+          "expectedType": "string",
+          "example": "INGRESS",
+          "whereToFindIt": ["Internal security/firewall policy documentation"],
+          "classification": "REQUIRED"
+        },
+        {
+          "id": "network.firewall_source_ranges",
+          "label": "Source IP ranges",
+          "reason": "Defines which traffic the rule applies to - a security-relevant value that must never be silently defaulted to 0.0.0.0/0.",
+          "expectedType": "array",
+          "example": "[\"10.0.0.0/8\"]",
+          "whereToFindIt": ["Internal security/firewall policy documentation"],
+          "classification": "REQUIRED"
+        },
+        {
+          "id": "network.firewall_allowed_ports",
+          "label": "Allowed protocols/ports",
+          "reason": "Defines exactly what the rule permits - required so the rule isn't broader than intended.",
+          "expectedType": "array",
+          "example": "[\"tcp:443\"]",
+          "whereToFindIt": ["Internal security/firewall policy documentation"],
+          "classification": "REQUIRED"
+        }
+      ]
+    },
+    {
+      "id": "storage.bucket",
+      "category": "storage",
+      "label": "Cloud Storage bucket",
+      "description": "A Cloud Storage bucket.",
+      "terraformResourceTypes": ["google_storage_bucket"],
+      "requirements": [
+        {
+          "id": "storage.bucket_name",
+          "label": "Bucket name",
+          "reason": "Bucket names are globally unique across all of GCP - cannot be assumed or defaulted.",
+          "expectedType": "string",
+          "example": "acme-prod-assets",
+          "whereToFindIt": ["Internal naming convention documentation"],
+          "classification": "REQUIRED"
+        },
+        {
+          "id": "storage.location",
+          "label": "Bucket location",
+          "reason": "Derived from common.region unless the user wants a multi-region or dual-region location instead.",
+          "expectedType": "string",
+          "example": "us-central1",
+          "whereToFindIt": ["Derived from common.region"],
+          "classification": "DERIVABLE"
+        },
+        {
+          "id": "storage.storage_class",
+          "label": "Storage class",
+          "reason": "Derived to STANDARD unless the use case needs NEARLINE/COLDLINE/ARCHIVE for cost reasons.",
+          "expectedType": "string",
+          "example": "STANDARD",
+          "whereToFindIt": ["Google Cloud Storage classes documentation"],
+          "classification": "DERIVABLE"
+        },
+        {
+          "id": "storage.versioning",
+          "label": "Object versioning",
+          "reason": "Protects against accidental overwrite/delete - recommended for most production buckets, not required.",
+          "expectedType": "boolean",
+          "example": "true",
+          "whereToFindIt": ["Google Cloud Storage documentation"],
+          "classification": "RECOMMENDED"
+        }
+      ]
+    },
+    {
+      "id": "compute.instance",
+      "category": "compute",
+      "label": "Compute Engine VM instance",
+      "description": "A Compute Engine virtual machine instance.",
+      "terraformResourceTypes": ["google_compute_instance"],
+      "requirements": [
+        {
+          "id": "compute.machine_type",
+          "label": "Machine type",
+          "reason": "Determines the VM's vCPU/memory allocation and cost - cannot be assumed.",
+          "expectedType": "string",
+          "example": "e2-medium",
+          "whereToFindIt": ["Google Cloud machine types documentation", "Internal sizing guidelines"],
+          "classification": "REQUIRED"
+        },
+        {
+          "id": "compute.boot_disk_image",
+          "label": "Boot disk image",
+          "reason": "Determines the base OS/image - cannot be assumed, security and compliance relevant.",
+          "expectedType": "string",
+          "example": "debian-cloud/debian-12",
+          "whereToFindIt": ["Google Cloud images documentation", "Internal approved-images list"],
+          "classification": "REQUIRED"
+        },
+        {
+          "id": "compute.zone",
+          "label": "Zone",
+          "reason": "Derived as the first zone in common.region (region + \"-a\") unless the user specifies a different zone - a documented V1 simplification, not a guess.",
+          "expectedType": "string",
+          "example": "us-central1-a",
+          "whereToFindIt": ["Derived from common.region"],
+          "classification": "DERIVABLE"
+        },
+        {
+          "id": "compute.network_tags",
+          "label": "Network tags",
+          "reason": "Used to target firewall rules at this instance - recommended so firewall rules can reference it precisely.",
+          "expectedType": "array",
+          "example": "[\"web-server\"]",
+          "whereToFindIt": ["Internal security/firewall policy documentation"],
+          "classification": "RECOMMENDED"
+        }
+      ]
+    },
+    {
+      "id": "sql.instance",
+      "category": "database",
+      "label": "Cloud SQL instance",
+      "description": "A managed Cloud SQL database instance.",
+      "terraformResourceTypes": ["google_sql_database_instance"],
+      "requirements": [
+        {
+          "id": "sql.engine",
+          "label": "Database engine",
+          "reason": "MySQL vs PostgreSQL vs SQL Server fundamentally changes the resource configuration - cannot be assumed.",
+          "expectedType": "string",
+          "example": "POSTGRES_15",
+          "whereToFindIt": ["Internal database platform standards"],
+          "classification": "REQUIRED"
+        },
+        {
+          "id": "sql.tier",
+          "label": "Machine tier",
+          "reason": "Determines vCPU/memory allocation and cost - cannot be assumed.",
+          "expectedType": "string",
+          "example": "db-custom-2-7680",
+          "whereToFindIt": ["Google Cloud SQL tiers documentation", "Internal sizing guidelines"],
+          "classification": "REQUIRED"
+        },
+        {
+          "id": "sql.high_availability",
+          "label": "High availability",
+          "reason": "Regional (HA) vs zonal availability is a real cost/resilience tradeoff - recommended to confirm explicitly, not required to deploy.",
+          "expectedType": "boolean",
+          "example": "true",
+          "whereToFindIt": ["Google Cloud SQL HA documentation", "Internal resilience requirements"],
+          "classification": "RECOMMENDED"
+        },
+        {
+          "id": "sql.private_networking",
+          "label": "Private IP networking",
+          "reason": "Whether the instance is reachable only via private VPC networking - recommended for production, not required to deploy.",
+          "expectedType": "boolean",
+          "example": "true",
+          "whereToFindIt": ["Internal security/networking policy documentation"],
+          "classification": "RECOMMENDED"
+        }
+      ]
+    },
+    {
+      "id": "iam.service_account",
+      "category": "iam",
+      "label": "IAM service account",
+      "description": "A service account and its role bindings.",
+      "terraformResourceTypes": ["google_service_account", "google_project_iam_member"],
+      "requirements": [
+        {
+          "id": "iam.account_id",
+          "label": "Service account ID",
+          "reason": "Must be unique within the project and cannot be assumed.",
+          "expectedType": "string",
+          "example": "app-backend-sa",
+          "whereToFindIt": ["Internal naming convention documentation"],
+          "classification": "REQUIRED"
+        },
+        {
+          "id": "iam.roles",
+          "label": "IAM roles to bind",
+          "reason": "The exact permissions the service account needs - never defaulted to a broad role like roles/editor or roles/owner.",
+          "expectedType": "array",
+          "example": "[\"roles/storage.objectViewer\"]",
+          "whereToFindIt": ["Internal least-privilege IAM policy documentation", "Google Cloud predefined roles documentation"],
+          "classification": "REQUIRED"
+        },
+        {
+          "id": "iam.display_name",
+          "label": "Display name",
+          "reason": "Human-readable label in the Console - recommended for operability, not required to deploy.",
+          "expectedType": "string",
+          "example": "App Backend Service Account",
+          "whereToFindIt": ["Internal naming convention documentation"],
+          "classification": "RECOMMENDED"
+        }
+      ]
+    }
+  ]
+}

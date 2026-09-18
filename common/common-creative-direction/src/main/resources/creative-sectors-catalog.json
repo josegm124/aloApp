@@ -1,0 +1,159 @@
+{
+  "catalogVersion": "v1",
+  "sectors": [
+    {
+      "sector": "CYBERSECURITY",
+      "primaryPalette": [
+        "Deep blue and near-black base tones for technical authority and trust",
+        "Cool dark neutrals (charcoal, slate) as a grounding base"
+      ],
+      "secondaryPalette": [
+        "Muted steel blue or graphite as a secondary supporting tone",
+        "Cool gray-blue gradients for depth"
+      ],
+      "accentOptions": [
+        "A single high-contrast accent (electric cyan, signal green, or alert amber) used sparingly to draw the eye",
+        "A restrained accent limited to calls-to-action or key data points"
+      ],
+      "typographyDirections": [
+        "Geometric sans-serif for a precise, technical feel",
+        "Monospace accents for code/data motifs, used sparingly - never as body text"
+      ],
+      "composition": [
+        "Grid-based, structured layouts reflecting order and control",
+        "Clear visual hierarchy separating headline, supporting message, and call to action"
+      ],
+      "visualDensity": "MEDIUM",
+      "backgroundTreatment": [
+        "Subtle circuit-like or network-node abstract patterns, never literal or cliche",
+        "Flat or softly gradiented dark backgrounds that avoid visual noise"
+      ],
+      "imageDirection": [
+        "Abstract data/network visualizations rather than literal hacker or criminal imagery",
+        "Clean technical iconography (locks, shields as abstract shapes, not stock-photo cliches)"
+      ],
+      "tone": [
+        "Confident and precise, not alarmist",
+        "Authoritative without being cold or unapproachable"
+      ],
+      "spacing": [
+        "Ample negative space to reinforce clarity and control",
+        "Consistent margins that keep the message uncluttered"
+      ],
+      "contrast": [
+        "High contrast between background and headline text for immediate legibility",
+        "Moderate contrast elsewhere to avoid visual fatigue"
+      ],
+      "hardRules": [
+        "Never imply guaranteed or absolute protection - security messaging must stay credible",
+        "Avoid literal depictions of hackers, criminals, or fear-based imagery as the primary visual"
+      ],
+      "softRecommendations": [
+        "Favor abstraction over literal technology stock photography",
+        "Keep the accent color singular and purposeful rather than multi-colored"
+      ]
+    },
+    {
+      "sector": "HEALTH",
+      "primaryPalette": [
+        "Soft, calming blues and greens associated with wellbeing and trust",
+        "Warm neutral off-whites as a clean, human base"
+      ],
+      "secondaryPalette": [
+        "Gentle teal or sage as a secondary supporting tone",
+        "Soft warm gray for balance"
+      ],
+      "accentOptions": [
+        "A single warm accent (coral, soft gold) to add human warmth without overwhelming",
+        "A restrained accent reserved for key calls to action"
+      ],
+      "typographyDirections": [
+        "Humanist sans-serif for warmth and approachability",
+        "Rounded letterforms to soften a clinical subject"
+      ],
+      "composition": [
+        "Open, breathable layouts that avoid a clinical or cold feeling",
+        "A clear focal point on the human element of the message"
+      ],
+      "visualDensity": "LOW",
+      "backgroundTreatment": [
+        "Soft gradients or gentle organic shapes rather than hard geometric patterns",
+        "Light, airy backgrounds that avoid visual heaviness"
+      ],
+      "imageDirection": [
+        "Warm, authentic human imagery over sterile clinical stock photography when people are shown",
+        "Abstract wellness motifs (soft organic shapes, gentle light) as an alternative to literal medical imagery"
+      ],
+      "tone": [
+        "Reassuring and empathetic, never alarmist or fear-based",
+        "Clear and trustworthy without sounding overly clinical"
+      ],
+      "spacing": [
+        "Generous whitespace to convey calm and clarity",
+        "Uncluttered layouts that reduce cognitive load"
+      ],
+      "contrast": [
+        "Soft-to-moderate contrast that stays gentle on the eye",
+        "Enough contrast on key text to remain accessible and legible"
+      ],
+      "hardRules": [
+        "Never imply an unverified medical claim or guaranteed health outcome through imagery or layout",
+        "Avoid distressing, graphic, or fear-based medical imagery"
+      ],
+      "softRecommendations": [
+        "Favor warmth and humanity over sterile clinical aesthetics",
+        "Keep messaging visually calm even when the underlying topic is serious"
+      ]
+    },
+    {
+      "sector": "ART_CULTURE",
+      "primaryPalette": [
+        "An expressive, context-appropriate palette drawn from the specific art/cultural subject rather than a fixed default",
+        "Bold saturated tones for an energetic piece, or muted tones for a contemplative one"
+      ],
+      "secondaryPalette": [
+        "A complementary or deliberately contrasting tone that supports the primary palette's mood"
+      ],
+      "accentOptions": [
+        "An expressive accent color chosen to create visual tension or focal interest",
+        "Metallic or textured accent treatments where appropriate to the cultural context"
+      ],
+      "typographyDirections": [
+        "Editorial or display typography with strong character, matched to the piece's tone",
+        "Pairing a distinctive display face with a simple, legible supporting face"
+      ],
+      "composition": [
+        "Asymmetric, rhythm-driven layouts that favor artistic expression over rigid grids",
+        "Deliberate use of negative space as a compositional element, not just a gap"
+      ],
+      "visualDensity": "VARIABLE",
+      "backgroundTreatment": [
+        "Textured, layered, or illustrative backgrounds appropriate to the cultural context",
+        "Backgrounds that support rather than compete with the central visual"
+      ],
+      "imageDirection": [
+        "Illustrative, painterly, or photographic direction chosen to match the specific cultural context - never a fixed default",
+        "Abstraction encouraged where it serves the piece's editorial tone"
+      ],
+      "tone": [
+        "Editorial and expressive, calibrated to the specific event, culture, or art form being promoted",
+        "Avoid a generic corporate tone - this sector rewards distinctiveness"
+      ],
+      "spacing": [
+        "Rhythm-driven spacing that can be tighter or looser depending on the piece's energy",
+        "Spacing used as an expressive tool, not just a grid convention"
+      ],
+      "contrast": [
+        "Contrast level driven by the piece's mood - high contrast for energy, low contrast for a contemplative feel"
+      ],
+      "hardRules": [
+        "Never copy the visual identity of a specific existing artist, venue, or cultural brand",
+        "Treat any user-provided cultural/stylistic reference as content guidance, not as license to imitate a specific real entity's identity"
+      ],
+      "softRecommendations": [
+        "Favor originality and rhythm over corporate-style templated layouts",
+        "Let the sector's inherent expressiveness guide density/contrast choices rather than defaulting to a fixed value"
+      ]
+    }
+  ]
+}

@@ -31,7 +31,8 @@ class CreateCheckoutSessionUseCaseTest {
         subscriptions = new InMemorySubscriptionRepository();
         stripeGateway = new FakeStripeGateway();
         StripeProductCatalog catalog =
-                new StripeProductCatalog("price_mailchimp", "price_lusha", "price_gmail", "price_meeting", "price_bundle");
+                new StripeProductCatalog(
+                "price_mailchimp", "price_lusha", "price_gmail", "price_meeting", "price_bundle", "price_gcp_terraform", "price_creative_direction");
         AllowedRedirectOrigins allowedRedirectOrigins = new AllowedRedirectOrigins(Set.of("https://app"));
         useCase = new CreateCheckoutSessionUseCase(subscriptions, stripeGateway, catalog, allowedRedirectOrigins, CLOCK);
     }

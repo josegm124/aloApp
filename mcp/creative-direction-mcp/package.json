@@ -1,0 +1,16 @@
+{
+  "name": "creative-direction-mcp",
+  "version": "1.0.0",
+  "description": "Production aloApp SaaS MCP server for the Creative Direction / Visual Prompt Gate - a thin adapter over creative-direction-service's HTTPS API. Stateless: no image generation, no provider credentials, no local mode.",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "zod": "^4.4.3"
+  }
+}

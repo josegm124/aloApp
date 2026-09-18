@@ -25,7 +25,8 @@ class ManageSubscriptionProductsLambdaHandlerTest {
     private final InMemorySubscriptionRepository subscriptions = new InMemorySubscriptionRepository();
     private final FakeStripeGateway stripeGateway = new FakeStripeGateway();
     private final StripeProductCatalog catalog =
-            new StripeProductCatalog("price_mailchimp", "price_lusha", "price_gmail", "price_meeting", "price_bundle");
+            new StripeProductCatalog(
+                    "price_mailchimp", "price_lusha", "price_gmail", "price_meeting", "price_bundle", "price_gcp_terraform", "price_creative_direction");
     private final ManageSubscriptionProductsUseCase useCase = new ManageSubscriptionProductsUseCase(subscriptions, stripeGateway, catalog);
     private final InMemoryAuditRepository audit = new InMemoryAuditRepository();
     private final ManageSubscriptionProductsLambdaHandler handler = new ManageSubscriptionProductsLambdaHandler(useCase, audit, clock);

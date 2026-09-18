@@ -1,0 +1,16 @@
+{
+  "name": "gcp-terraform-mcp",
+  "version": "1.0.0",
+  "description": "Production aloApp SaaS MCP server for the GCP Terraform Infrastructure Gate - a thin adapter over gcp-terraform-service's HTTPS API. Stateless: no provider credentials, no local mode.",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "zod": "^4.4.3"
+  }
+}

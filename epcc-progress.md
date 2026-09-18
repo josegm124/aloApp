@@ -2472,3 +2472,115 @@ remaining count matches only their own footprint. Zero collateral impact.
 DEV_CLEANUP = PASS
 RELEASE_HARDENING = COMPLETE / FROZEN (no exceptions)
 ```
+
+## GCP Terraform Infrastructure Gate + Creative Direction Gate - the two final new V1 products (2026-09-18)
+
+Source: `/home/jose-guerrero/Downloads/PROMPT_V1_DOS_MCP.md`, an external spec framed explicitly as
+"los ultimos features nuevos que entran antes del freeze final de V1." Both are stateless,
+deterministic backend gates (catalog/rule/validator only, no backend LLM, no persistence beyond the
+standard SaaS audit trail) composed with `common-platform` at the service layer, same pattern as
+every existing product - no re-architecture, no central product enum introduced (the existing
+per-file-repeated-literal convention was kept, confirmed via research that no such enum exists
+anywhere in the repo already).
+
+### Pricing decision (asked, not assumed)
+
+The spec had zero pricing guidance. Asked the user directly: standalone paid products ($9.99/mo
+each, ~500 requests/month) vs. folding into the existing `FULL_BUNDLE`. User chose standalone paid
+products (recommended option). Both products are therefore in `StripeProductCatalog.INDIVIDUAL_PRODUCTS`
+but deliberately excluded from `BUNDLE_PRODUCTS` - the existing $19.99 bundle composition/price is
+untouched.
+
+### Real bug found and fixed while wiring the 6th/7th product into `StripeProductCatalog`
+
+`StripeProductCatalog.INDIVIDUAL_PRODUCTS` was overloaded with two different meanings pre-existing
+in the five-product era (where they happened to coincide): "what FULL_BUNDLE expands to" AND "every
+product `ProcessStripeWebhookUseCase#syncEntitlements`/`GetSubscriptionStatusUseCase` iterate to
+sync/report entitlements." Adding GCP_TERRAFORM/CREATIVE_DIRECTION to that one set (to make them
+standalone-purchasable) would have silently widened FULL_BUNDLE to include them too - reopening a
+frozen pricing decision no one asked for. Caught before it shipped: split the constant into
+`BUNDLE_PRODUCTS` (unchanged, the original four) and a wider `INDIVIDUAL_PRODUCTS` (now six -
+`syncEntitlements` iterates this, so a standalone subscription to either new product is actually
+synced, not silently dropped). Added a regression test
+(`aStandaloneGcpTerraformSubscriptionIsActuallySyncedNotJustTheOriginalFourProducts` /
+`aStandaloneCreativeDirectionSubscriptionIsActuallySynced`) that would have caught this had the split
+been missed.
+
+### GCP Terraform Infrastructure Gate
+
+`common-gcp-terraform` (domain: `RequirementClassification` REQUIRED/RECOMMENDED/DERIVABLE,
+`GcpServiceCatalog` loaded from an editable `gcp-services-catalog.json`, 7 services across
+networking/storage/compute/database/IAM - the spec's own "no intentar cubrir el 100%") +
+`services/gcp-terraform-service` (3 Lambdas: `get_supported_gcp_services`/
+`validate_gcp_infrastructure_request` non-metered since the completeness check is called
+repeatedly per single request by design, `validate_generated_terraform` metered - the one real
+deliverable gate) + CDK wiring (`PlatformStack`: 3 functions, `/gcp-terraform/*` routes, no new
+DynamoDB table/secret) + `mcp/gcp-terraform-mcp` (3 tools, SaaS-only, no local mode - this product
+has no provider integration to run locally either) + module/MCP READMEs.
+
+### Creative Direction / Visual Prompt Gate
+
+`common-creative-direction` (domain: `Sector` CYBERSECURITY/HEALTH/ART_CULTURE - closed V1 enum,
+unlike GCP Terraform's open/gracefully-degrading service catalog - `CreativeCatalog` loaded from
+`creative-sectors-catalog.json`, abstract/general design principles only, never a specific brand's
+identity) + `GetCreativeFrameworkUseCase` (one tool, therefore metered on every call - no separate
+"cheap" preview route to keep free here) built around two hard rules: user's explicit choice always
+wins (echoed back verbatim as `userChoicesToPreserve`, never merged into `recommendedFramework`),
+and a brand named in `contentIntent` is content, not a visual-identity instruction (enforced by
+construction - the use case never reads `contentIntent` at all, not just documented as a rule) +
+`services/creative-direction-service` (1 Lambda) + CDK wiring (1 function, `/creative-direction/framework`
+route) + `mcp/creative-direction-mcp` (1 tool) + module/MCP READMEs.
+
+### Tests and regression
+
+- `common-gcp-terraform` 20, `services/gcp-terraform-service` 13, `mcp/gcp-terraform-mcp` 6.
+- `common-creative-direction` 16, `services/creative-direction-service` 6, `mcp/creative-direction-mcp` 6.
+- `common-platform`/`services/platform-service` `StripeProductCatalog` extension: +5 tests, 160/160
+  pass.
+- `infra/platform-cdk`: `PlatformStackTest` updated for 41 Lambdas (was 37 + the 3 CDK-internal =
+  40; +1 for Creative Direction's single function), 27 protected routes (was 26, +1), CloudWatch
+  alarms unchanged at 10 (`ceil(38/10)` == `ceil(34/10)`, still 4 chunks) - 32/32 pass.
+- Full reactor (`JAVA_HOME` on JDK 21, per this file's own documented requirement):
+  `mvn clean test` from the repo root - **611 tests, 0 failures, 0 errors, 2 skipped** (the
+  pre-existing macOS-only Keychain test, unrelated). Every existing MCP adapter re-run individually
+  and confirmed unaffected: `mailchimp-mcp` 13/13, `lusha-mcp` 24/24, `gmail-mcp` 6/6,
+  `knowledge-mcp` 10/10, `mcp/shared` 57/57.
+- `mvn dependency:tree` was not re-run standalone this session, but the reactor build itself is the
+  stronger guarantee - both new `common-*` modules only declare `common-core` (+ jackson-databind
+  for `common-gcp-terraform`) as their non-test/non-platform dependency, and neither is depended on
+  by anything outside its own `services/*-service` pair, so the "no domain depends on another"
+  isolation rule holds by construction, not just by absence of a contrary test.
+
+### Documentation
+
+`README.md`/`CLAUDE.md` updated with both new product domains (sixth/seventh). New module READMEs:
+`common/common-gcp-terraform/README.md`, `common/common-creative-direction/README.md`,
+`mcp/gcp-terraform-mcp/README.md`, `mcp/creative-direction-mcp/README.md` - each covering purpose,
+V1 scope, tools, request/response examples, conversational flow, inference rules, catalog schema,
+extensibility ("como anadir un nuevo servicio GCP" / "como anadir un nuevo sector creativo"),
+security, statelessness, limits, errors, usage, deployment, per the spec's own mandatory doc list.
+
+### Known deviations from the spec's illustrative examples (not gaps - reused existing conventions)
+
+- The spec's example error shape includes `field`/`reason`/`retryable`; the actual response uses
+  aloApp's existing shared `SaasError` record (`code`/`message`/`field`/`suggestion`, no
+  `reason`/`retryable`) - the spec's own instruction was to reuse existing conventions rather than
+  invent a parallel structure, and every other product's error shape is this same shared record.
+- GCP Terraform's V1 catalog (7 services) does not attempt the spec's suggested "~20% of GCP most
+  relevant to large Mexican enterprises" breadth (no load balancing, DNS, or logging/monitoring
+  service entries yet) - covers every category the spec names (networking, storage, compute,
+  database, IAM) but is intentionally not exhaustive, consistent with the spec's own "no intentar
+  cubrir el 100%" instruction. Documented as a known V1 limitation in the termination report, not
+  silently narrowed.
+
+### Deployment status
+
+**Not deployed.** No `cdk deploy` was run for either product - CDK changes are code-complete and
+verified via `cdk synth`-backed `PlatformStackTest` only (both `dev` and `prod` context). Per the
+spec's own explicit final instruction ("no avances automaticamente a deploy PROD... devuelve primero
+el reporte completo"), this session stops here and reports; it does not proceed to any deploy.
+
+```
+GCP_TERRAFORM_GATE_STATUS = IMPLEMENTATION COMPLETE / TESTED / NOT DEPLOYED
+CREATIVE_DIRECTION_GATE_STATUS = IMPLEMENTATION COMPLETE / TESTED / NOT DEPLOYED
+```
