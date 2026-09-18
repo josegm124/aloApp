@@ -2,6 +2,7 @@ package com.cead.platform.infra;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import software.amazon.awscdk.CfnOutput;
 import software.amazon.awscdk.Duration;
@@ -24,6 +25,8 @@ import software.amazon.awscdk.services.cloudfront.ViewerProtocolPolicy;
 import software.amazon.awscdk.services.cloudfront.origins.S3BucketOrigin;
 import software.amazon.awscdk.services.cloudwatch.Alarm;
 import software.amazon.awscdk.services.cloudwatch.ComparisonOperator;
+import software.amazon.awscdk.services.cloudwatch.IMetric;
+import software.amazon.awscdk.services.cloudwatch.MathExpression;
 import software.amazon.awscdk.services.cloudwatch.Metric;
 import software.amazon.awscdk.services.cloudwatch.TreatMissingData;
 import software.amazon.awscdk.services.dynamodb.Attribute;
@@ -92,12 +95,41 @@ public class PlatformStack extends Stack {
             System.getProperty("meeting.lambda.jar", "../../services/meeting-service/target/meeting-service-1.0.0-aws.jar");
     private static final String WEB_APP_DIST_PATH = System.getProperty("webapp.dist", "../../web/aloapp-web/dist");
 
+    /**
+     * PROD preparation (V1 production-acceptance prep, not yet deployed): {@code dev} and {@code
+     * prod} share this exact class - no architecture fork, no duplicated construct code. {@code
+     * dev} keeps every physical resource name it has always had (bare {@code "aloapp-..."}/{@code
+     * "aloapp/platform/..."}) so the already-deployed live stack is untouched by this change; {@code
+     * prod} gets a parallel {@code "aloapp-prod-..."}/{@code "aloapp/prod/platform/..."} naming
+     * scheme instead - see {@link #envName} / {@link #envSecretName}. Closed decision (updated
+     * mid-prep from an earlier "separate AWS account" draft): {@code dev} and {@code prod} deploy
+     * into the SAME AWS account/region ({@code 830814652644}/{@code us-east-1}, profile
+     * {@code aloapp-dev}) as two independent stacks ({@code AloAppPlatformStack} /
+     * {@code AloAppPlatformProdStack}) - which makes this naming split the PRIMARY isolation
+     * mechanism, not just operator clarity, since there is no account boundary to fall back on.
+     * Selected via CDK context: {@code -c environment=prod} (defaults to {@code dev} when unset -
+     * see {@code PlatformCdkApp}).
+     */
+    private final String environment;
+
     public PlatformStack(final Construct scope, final String id) {
-        this(scope, id, null);
+        this(scope, id, "dev", null);
+    }
+
+    public PlatformStack(final Construct scope, final String id, final String environment) {
+        this(scope, id, environment, null);
     }
 
     public PlatformStack(final Construct scope, final String id, final StackProps props) {
+        this(scope, id, "dev", props);
+    }
+
+    public PlatformStack(final Construct scope, final String id, final String environment, final StackProps props) {
         super(scope, id, props);
+        if (!"dev".equals(environment) && !"prod".equals(environment)) {
+            throw new IllegalArgumentException("environment must be \"dev\" or \"prod\", got: " + environment);
+        }
+        this.environment = environment;
 
         Table usersTable = usersTable();
         Table refreshTokensTable = refreshTokensTable();
@@ -118,7 +150,7 @@ public class PlatformStack extends Stack {
         // construct never sets a KmsKeyId, so Secrets Manager applies its default).
         Secret jwtSigningKeySecret =
                 Secret.Builder.create(this, "JwtSigningKeySecret")
-                        .secretName("aloapp/platform/jwt-signing-key")
+                        .secretName(envSecretName("jwt-signing-key"))
                         .description(
                                 "F001/F002 access-token signing key (base64, >=256 bits). Placeholder value at"
                                         + " creation - set the real value with `aws secretsmanager put-secret-value`"
@@ -132,7 +164,7 @@ public class PlatformStack extends Stack {
         // secret in Secrets Manager.
         Secret googleOAuthClientSecret =
                 Secret.Builder.create(this, "GoogleOAuthClientSecret")
-                        .secretName("aloapp/platform/google-oauth-client")
+                        .secretName(envSecretName("google-oauth-client"))
                         .description(
                                 "Google Cloud OAuth client id/secret for the Gmail connect flow (JSON:"
                                         + " {clientId, clientSecret}). Placeholder value at creation - set the real"
@@ -146,7 +178,7 @@ public class PlatformStack extends Stack {
         // `aws secretsmanager put-secret-value`, never baked into this stack.
         Secret stripeApiKeySecret =
                 Secret.Builder.create(this, "StripeApiKeySecret")
-                        .secretName("aloapp/platform/stripe-api-key")
+                        .secretName(envSecretName("stripe-api-key"))
                         .description(
                                 "Stripe restricted API key (rk_..., never a full secret key - stripe-best-practices)."
                                         + " Placeholder value at creation - set the real value with `aws secretsmanager"
@@ -154,7 +186,7 @@ public class PlatformStack extends Stack {
                         .build();
         Secret stripeWebhookSigningSecret =
                 Secret.Builder.create(this, "StripeWebhookSigningSecret")
-                        .secretName("aloapp/platform/stripe-webhook-signing-secret")
+                        .secretName(envSecretName("stripe-webhook-signing-secret"))
                         .description(
                                 "Stripe webhook endpoint signing secret (whsec_...), issued when the webhook"
                                         + " endpoint is registered in the Stripe Dashboard/API pointing at this stack's"
@@ -166,7 +198,7 @@ public class PlatformStack extends Stack {
         // CDK-provisioned-placeholder pattern as every other secret above.
         Secret llmApiKeySecret =
                 Secret.Builder.create(this, "MeetingLlmApiKeySecret")
-                        .secretName("aloapp/platform/meeting-llm-api-key")
+                        .secretName(envSecretName("meeting-llm-api-key"))
                         .description(
                                 "Anthropic API key for the Meeting Knowledge Assistant (Claude Haiku 4.5)."
                                         + " Placeholder value at creation - set the real value with `aws secretsmanager"
@@ -206,7 +238,7 @@ public class PlatformStack extends Stack {
         // hardening already noted elsewhere before any non-DEV traffic.
         RestApi api =
                 RestApi.Builder.create(this, "PlatformApi")
-                        .restApiName("aloapp-platform-api")
+                        .restApiName(envName("platform-api"))
                         .defaultCorsPreflightOptions(
                                 CorsOptions.builder()
                                         .allowOrigins(Cors.ALL_ORIGINS)
@@ -711,12 +743,12 @@ public class PlatformStack extends Stack {
 
         // OpenSearch Serverless NextGen (§5, confirmed): shared collection + tenant-filtered
         // documents, standbyReplicas DISABLED for scale-to-zero-capable single-AZ V1 cost.
-        String meetingCollectionName = "aloapp-meeting";
+        String meetingCollectionName = envName("meeting");
         String meetingIndexName = "meeting-chunks";
 
         CfnSecurityPolicy meetingEncryptionPolicy =
                 CfnSecurityPolicy.Builder.create(this, "MeetingOpenSearchEncryptionPolicy")
-                        .name("aloapp-meeting-encryption")
+                        .name(envName("meeting-encryption"))
                         .type("encryption")
                         .policy(
                                 "{\"Rules\":[{\"ResourceType\":\"collection\",\"Resource\":[\"collection/"
@@ -730,7 +762,7 @@ public class PlatformStack extends Stack {
         // not need).
         CfnSecurityPolicy meetingNetworkPolicy =
                 CfnSecurityPolicy.Builder.create(this, "MeetingOpenSearchNetworkPolicy")
-                        .name("aloapp-meeting-network")
+                        .name(envName("meeting-network"))
                         .type("network")
                         .policy(
                                 "[{\"Rules\":[{\"ResourceType\":\"collection\",\"Resource\":[\"collection/"
@@ -766,7 +798,7 @@ public class PlatformStack extends Stack {
         // aoss:WriteDocument only, no Create/Delete/UpdateIndex.
         CfnAccessPolicy meetingDataAccessPolicy =
                 CfnAccessPolicy.Builder.create(this, "MeetingOpenSearchDataAccessPolicy")
-                        .name("aloapp-meeting-data-access")
+                        .name(envName("meeting-data-access"))
                         .type("data")
                         .policy(
                                 "[{\"Rules\":[{\"ResourceType\":\"index\",\"Resource\":[\"index/"
@@ -841,13 +873,27 @@ public class PlatformStack extends Stack {
 
         // Release hardening §7: minimal CloudWatch alarms - zero live monitoring existed before
         // this (confirmed via a real `aws cloudwatch describe-alarms` returning an empty list).
-        observability(api, stripeWebhookFn);
+        // PROD preparation: every one of this stack's own Lambda functions, explicitly, so the
+        // Errors/Throttles alarms stay scoped to THIS environment's functions only - required once
+        // dev and prod share one AWS account (a same-account accountwide/no-dimension aggregate
+        // would alarm on the OTHER environment's errors too, which defeats having separate alarms
+        // at all).
+        List<Function> allFunctions =
+                List.of(
+                        registerFn, loginFn, refreshFn, logoutFn, authorizerFn, createSetupSessionFn, setupPageFn,
+                        completeSetupFn, createCheckoutSessionFn, manageSubscriptionProductsFn, createPortalSessionFn,
+                        stripeWebhookFn, getSubscriptionStatusFn, mailchimpExportFn, mailchimpImportFn, gmailAccountsFn,
+                        gmailMessagesFn, gmailMessageByIdFn, gmailSearchFn, gmailConnectFn, gmailDisconnectFn,
+                        gmailCallbackFn, lushaUsageFn, lushaSearchFn, lushaRevealQuoteFn, lushaRevealFn, lushaExportFn,
+                        meetingAskFn, meetingIngestFn, meetingRequestUploadFn, meetingListDocumentsFn,
+                        meetingDocumentStatusFn, meetingDeleteDocumentFn, meetingEmbeddingFn);
+        observability(api, stripeWebhookFn, allFunctions);
     }
 
     private Table usersTable() {
         Table table =
                 Table.Builder.create(this, "UsersTable")
-                        .tableName("aloapp-users")
+                        .tableName(envName("users"))
                         .partitionKey(Attribute.builder().name("userId").type(AttributeType.STRING).build())
                         .billingMode(BillingMode.PAY_PER_REQUEST)
                         .removalPolicy(RemovalPolicy.RETAIN)
@@ -864,7 +910,7 @@ public class PlatformStack extends Stack {
     private Table refreshTokensTable() {
         Table table =
                 Table.Builder.create(this, "RefreshTokensTable")
-                        .tableName("aloapp-refresh-tokens")
+                        .tableName(envName("refresh-tokens"))
                         .partitionKey(Attribute.builder().name("id").type(AttributeType.STRING).build())
                         .billingMode(BillingMode.PAY_PER_REQUEST)
                         .removalPolicy(RemovalPolicy.RETAIN)
@@ -892,7 +938,7 @@ public class PlatformStack extends Stack {
         // provider) supports listing every integration a user has for one provider either way.
         Table table =
                 Table.Builder.create(this, "IntegrationsTable")
-                        .tableName("aloapp-integrations")
+                        .tableName(envName("integrations"))
                         .partitionKey(Attribute.builder().name("userId").type(AttributeType.STRING).build())
                         .sortKey(Attribute.builder().name("integrationId").type(AttributeType.STRING).build())
                         .billingMode(BillingMode.PAY_PER_REQUEST)
@@ -912,7 +958,7 @@ public class PlatformStack extends Stack {
         // Minimal F003 shape only - the full Stripe/bundle subscription-synchronization lifecycle
         // that would populate this table is explicitly deferred (see EntitlementRepository javadoc).
         return Table.Builder.create(this, "EntitlementsTable")
-                .tableName("aloapp-entitlements")
+                .tableName(envName("entitlements"))
                 .partitionKey(Attribute.builder().name("userId").type(AttributeType.STRING).build())
                 .sortKey(Attribute.builder().name("product").type(AttributeType.STRING).build())
                 .billingMode(BillingMode.PAY_PER_REQUEST)
@@ -924,7 +970,7 @@ public class PlatformStack extends Stack {
         // Partition userId, sort "product#period" (e.g. "MAILCHIMP#2026-09") - independent counters
         // per product, lazy period rollover, no cron reset. See DynamoDbUsageCounterRepository.
         return Table.Builder.create(this, "UsageTable")
-                .tableName("aloapp-usage")
+                .tableName(envName("usage"))
                 .partitionKey(Attribute.builder().name("userId").type(AttributeType.STRING).build())
                 .sortKey(Attribute.builder().name("productPeriod").type(AttributeType.STRING).build())
                 .billingMode(BillingMode.PAY_PER_REQUEST)
@@ -937,7 +983,7 @@ public class PlatformStack extends Stack {
         // the product Lambdas' side (see the write-only grant above). No read/query path exists
         // yet; this is the minimal "audit record per call" the F003 envelope requires.
         return Table.Builder.create(this, "AuditTable")
-                .tableName("aloapp-audit")
+                .tableName(envName("audit"))
                 .partitionKey(Attribute.builder().name("userId").type(AttributeType.STRING).build())
                 .sortKey(Attribute.builder().name("executionId").type(AttributeType.STRING).build())
                 .billingMode(BillingMode.PAY_PER_REQUEST)
@@ -950,7 +996,7 @@ public class PlatformStack extends Stack {
         // DynamoDB TTL on expiresAtEpochSecond is best-effort cleanup; DynamoDbOAuthStateRepository
         // also re-checks expiry on every consume regardless (TTL deletion can lag).
         return Table.Builder.create(this, "GmailOAuthStateTable")
-                .tableName("aloapp-gmail-oauth-state")
+                .tableName(envName("gmail-oauth-state"))
                 .partitionKey(Attribute.builder().name("state").type(AttributeType.STRING).build())
                 .billingMode(BillingMode.PAY_PER_REQUEST)
                 .timeToLiveAttribute("expiresAtEpochSecond")
@@ -963,7 +1009,7 @@ public class PlatformStack extends Stack {
         // solely by its own hash (Stage 4 B2). Mirrors gmailOAuthStateTable's shape exactly - same
         // native-TTL-plus-application-level-recheck pattern (see DynamoDbSetupSessionRepository).
         return Table.Builder.create(this, "SetupSessionsTable")
-                .tableName("aloapp-setup-sessions")
+                .tableName(envName("setup-sessions"))
                 .partitionKey(Attribute.builder().name("tokenHash").type(AttributeType.STRING).build())
                 .billingMode(BillingMode.PAY_PER_REQUEST)
                 .timeToLiveAttribute("expiresAtEpochSecond")
@@ -975,7 +1021,7 @@ public class PlatformStack extends Stack {
         // Partition userId only - one Stripe Subscription per aloApp user (V1), multiple products
         // as Subscription Items within it (see Subscription's javadoc for why).
         return Table.Builder.create(this, "SubscriptionsTable")
-                .tableName("aloapp-subscriptions")
+                .tableName(envName("subscriptions"))
                 .partitionKey(Attribute.builder().name("userId").type(AttributeType.STRING).build())
                 .billingMode(BillingMode.PAY_PER_REQUEST)
                 .removalPolicy(RemovalPolicy.RETAIN)
@@ -989,7 +1035,7 @@ public class PlatformStack extends Stack {
         // trail of exactly which Stripe events this stack has ever applied - revisit with a TTL
         // once volume actually warrants it (see EPCC_PLAN.md's release-hardening checklist).
         return Table.Builder.create(this, "StripeEventsTable")
-                .tableName("aloapp-stripe-events")
+                .tableName(envName("stripe-events"))
                 .partitionKey(Attribute.builder().name("eventId").type(AttributeType.STRING).build())
                 .billingMode(BillingMode.PAY_PER_REQUEST)
                 .removalPolicy(RemovalPolicy.RETAIN)
@@ -1023,7 +1069,7 @@ public class PlatformStack extends Stack {
      */
     private Table meetingDocumentsTable() {
         return Table.Builder.create(this, "MeetingDocumentsTable")
-                .tableName("aloapp-meeting-documents")
+                .tableName(envName("meeting-documents"))
                 .partitionKey(Attribute.builder().name("userId").type(AttributeType.STRING).build())
                 .sortKey(Attribute.builder().name("documentId").type(AttributeType.STRING).build())
                 .billingMode(BillingMode.PAY_PER_REQUEST)
@@ -1050,6 +1096,26 @@ public class PlatformStack extends Stack {
     private String envOrEmpty(String name) {
         String value = System.getenv(name);
         return value == null ? "" : value;
+    }
+
+    /**
+     * Environment-aware physical resource name for anything using the bare {@code "aloapp-<base>"}
+     * pattern (tables, the OpenSearch collection/policies, the API Gateway name, alarm names).
+     * {@code dev} is deliberately unchanged from every name this stack has always used - this
+     * split must never rename an already-deployed DEV resource. {@code prod} gets a parallel,
+     * clearly-distinguishable name - the actual isolation mechanism now that dev/prod share one
+     * AWS account, not just operator clarity.
+     */
+    private String envName(String base) {
+        return "prod".equals(environment) ? "aloapp-prod-" + base : "aloapp-" + base;
+    }
+
+    /**
+     * Environment-aware Secrets Manager name for the platform-wide (not per-user) placeholder
+     * secrets. Same dev-unchanged/prod-parallel rule as {@link #envName}.
+     */
+    private String envSecretName(String base) {
+        return "prod".equals(environment) ? "aloapp/prod/platform/" + base : "aloapp/platform/" + base;
     }
 
     private Function authLambda(String id, String handlerSimpleClassName, Map<String, String> env) {
@@ -1224,68 +1290,49 @@ public class PlatformStack extends Stack {
                 .build();
 
         CfnOutput.Builder.create(this, "WebAppUrl")
-                .description("aloapp-web DEV URL (S3 + CloudFront, §3.3)")
+                .description("aloapp-web " + environment.toUpperCase() + " URL (S3 + CloudFront, §3.3)")
                 .value("https://" + webAppDistribution.getDistributionDomainName())
                 .build();
     }
 
     /**
-     * Release hardening §7: minimal, zero-cost monitoring - no {@code alarmActions} (no SNS topic/
-     * email wired up yet, deliberately deferred to production acceptance per §14), so these cost
-     * nothing beyond the alarm resource itself and are visible via the console or
-     * {@code aws cloudwatch describe-alarms}/{@code describe-alarm-history}. Four alarms, matching
-     * the mega-directive's own four named categories exactly - not one per Lambda (37 functions x 2
-     * metrics would be 74 near-identical alarms for a DEV-only stage with no real traffic yet).
+     * Release hardening §7 + PROD preparation: minimal, zero-cost monitoring - no {@code
+     * alarmActions} (no SNS topic/email wired up yet, deliberately deferred to production
+     * acceptance per §14), so these cost nothing beyond the alarm resources themselves and are
+     * visible via the console or {@code aws cloudwatch describe-alarms}/{@code
+     * describe-alarm-history}. The mega-directive's own four named categories, but Lambda Errors/
+     * Throttles are each chunked into ceil(functionCount/10) Math-Expression alarms scoped to only
+     * this environment's own functions (see {@link #chunkedLambdaAlarm}) - not one alarm per
+     * function (34 functions x 2 metrics would be 68 near-identical alarms) and not a bare
+     * account-wide aggregate either (that would mix dev's and prod's errors together now that they
+     * share one AWS account).
      */
-    private void observability(RestApi api, Function stripeWebhookFn) {
-        // AWS/Lambda Errors/Throttles queried with NO FunctionName dimension is a genuine
-        // account+region-wide aggregate (Sum) across every Lambda function, not just this stack's -
-        // acceptable for a single-tenant AWS DEV account where this stack is the only real
-        // workload; revisit with per-function alarms (or a dashboard) before this account ever
-        // hosts an unrelated second workload.
-        // Threshold 5, not 1: JwtLambdaAuthorizerHandler denies by THROWING (API Gateway's own
-        // documented convention for a TOKEN authorizer to signal a 401 - see that handler's
-        // javadoc), which counts as a Lambda "Error" in CloudWatch even though it's completely
-        // correct behavior for every rejected/expired/malformed token. Confirmed live: a single
-        // deliberately-invalid-token test call during this section's own verification tripped this
-        // alarm into ALARM state at threshold=1 - a threshold that low would fire on the first
-        // unauthenticated request anyone (or any scanner) ever sends, making the alarm noise, not
-        // signal. 5 in one 5-minute window is still fast to catch a real elevated error rate while
-        // tolerating ordinary auth-rejection traffic.
-        Alarm.Builder.create(this, "LambdaErrorsAlarm")
-                .alarmName("aloapp-lambda-errors")
-                .alarmDescription("5+ Lambda errors in 5 minutes (account-wide aggregate) - tolerates ordinary auth-rejection throws.")
-                .metric(
-                        Metric.Builder.create()
-                                .namespace("AWS/Lambda")
-                                .metricName("Errors")
-                                .statistic("Sum")
-                                .period(Duration.minutes(5))
-                                .build())
-                .threshold(5)
-                .evaluationPeriods(1)
-                .comparisonOperator(ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD)
-                .treatMissingData(TreatMissingData.NOT_BREACHING)
-                .build();
-
-        Alarm.Builder.create(this, "LambdaThrottlesAlarm")
-                .alarmName("aloapp-lambda-throttles")
-                .alarmDescription("Any Lambda function was throttled in the last 5 minutes (account-wide aggregate).")
-                .metric(
-                        Metric.Builder.create()
-                                .namespace("AWS/Lambda")
-                                .metricName("Throttles")
-                                .statistic("Sum")
-                                .period(Duration.minutes(5))
-                                .build())
-                .threshold(1)
-                .evaluationPeriods(1)
-                .comparisonOperator(ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD)
-                .treatMissingData(TreatMissingData.NOT_BREACHING)
-                .build();
+    private void observability(RestApi api, Function stripeWebhookFn, List<Function> allFunctions) {
+        // PROD preparation: dev and prod now share one AWS account (closed decision - separate
+        // resources, same account), so a no-FunctionName-dimension "account-wide" Errors/Throttles
+        // metric would silently mix both environments' errors into one number - the OTHER
+        // environment's bug would trip THIS environment's alarm. Fixed with MathExpressions summing
+        // THIS stack's own functions' own Errors/Throttles metric by name - genuinely scoped to
+        // this environment only. Chunked into groups of at most 10: CloudWatch hard-rejects a Math
+        // Expression alarm with more than 10 individual metrics (confirmed live via a real
+        // ValidationError on the first attempt at one 33-metric expression) - with 33 functions
+        // that means 4 Errors + 4 Throttles alarms per environment, not 1 of each, but still far
+        // short of one alarm per function (33 x 2 = 66).
+        //
+        // Threshold 5 (not 1) on Errors specifically: JwtLambdaAuthorizerHandler denies by
+        // THROWING (API Gateway's own documented convention for a TOKEN authorizer to signal a
+        // 401 - see that handler's javadoc), which counts as a Lambda "Error" in CloudWatch even
+        // though it's completely correct behavior for every rejected/expired/malformed token.
+        // Confirmed live: a single deliberately-invalid-token test call tripped an earlier version
+        // of this alarm into ALARM state at threshold=1 - a threshold that low would fire on the
+        // first unauthenticated request anyone (or any scanner) ever sends, making the alarm noise,
+        // not signal. 5 in one 5-minute window is still fast to catch a real elevated error rate
+        // while tolerating ordinary auth-rejection traffic.
+        chunkedLambdaAlarm("Errors", allFunctions, 5, "5+ errors in 5 minutes across this environment's own functions (part %d/%d) - tolerates ordinary auth-rejection throws.");
+        chunkedLambdaAlarm("Throttles", allFunctions, 1, "Any of this environment's own Lambda functions was throttled in the last 5 minutes (part %d/%d).");
 
         Alarm.Builder.create(this, "ApiGateway5xxAlarm")
-                .alarmName("aloapp-apigateway-5xx")
+                .alarmName(envName("apigateway-5xx"))
                 .alarmDescription("PlatformApi (aloapp-platform-api) returned a 5xx in the last 5 minutes.")
                 .metric(
                         Metric.Builder.create()
@@ -1305,7 +1352,7 @@ public class PlatformStack extends Stack {
         // billing-sync failure (a webhook event that never gets applied) is a distinct, higher-
         // priority failure mode than a generic product-Lambda error - worth its own clear signal.
         Alarm.Builder.create(this, "StripeWebhookFailuresAlarm")
-                .alarmName("aloapp-stripe-webhook-errors")
+                .alarmName(envName("stripe-webhook-errors"))
                 .alarmDescription("StripeWebhookFunction errored in the last 5 minutes - Stripe subscription state may be out of sync.")
                 .metric(
                         Metric.Builder.create()
@@ -1320,5 +1367,48 @@ public class PlatformStack extends Stack {
                 .comparisonOperator(ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD)
                 .treatMissingData(TreatMissingData.NOT_BREACHING)
                 .build();
+    }
+
+    /**
+     * One environment-scoped {@code metricName} (Errors/Throttles) alarm per chunk of at most 10
+     * functions - see {@link #observability}'s own comment for why chunking is required at all
+     * (CloudWatch's own 10-metrics-per-Math-Expression-alarm limit).
+     */
+    private void chunkedLambdaAlarm(String metricName, List<Function> functions, int threshold, String descriptionTemplate) {
+        int chunkSize = 10;
+        int chunkCount = (functions.size() + chunkSize - 1) / chunkSize;
+        for (int chunk = 0; chunk < chunkCount; chunk++) {
+            int start = chunk * chunkSize;
+            int end = Math.min(start + chunkSize, functions.size());
+            Map<String, IMetric> metrics = new HashMap<>();
+            StringBuilder expression = new StringBuilder();
+            for (int i = start; i < end; i++) {
+                String key = "m" + i;
+                Map<String, String> dims = Map.of("FunctionName", functions.get(i).getFunctionName());
+                metrics.put(
+                        key,
+                        Metric.Builder.create()
+                                .namespace("AWS/Lambda")
+                                .metricName(metricName)
+                                .dimensionsMap(dims)
+                                .statistic("Sum")
+                                .period(Duration.minutes(5))
+                                .build());
+                if (expression.length() > 0) {
+                    expression.append('+');
+                }
+                expression.append(key);
+            }
+            String partSuffix = chunkCount > 1 ? "-" + (chunk + 1) : "";
+            Alarm.Builder.create(this, "Lambda" + metricName + "Alarm" + (chunk + 1))
+                    .alarmName(envName("lambda-" + metricName.toLowerCase(Locale.ROOT) + partSuffix))
+                    .alarmDescription(String.format(descriptionTemplate, chunk + 1, chunkCount))
+                    .metric(MathExpression.Builder.create().expression(expression.toString()).usingMetrics(metrics).period(Duration.minutes(5)).build())
+                    .threshold(threshold)
+                    .evaluationPeriods(1)
+                    .comparisonOperator(ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD)
+                    .treatMissingData(TreatMissingData.NOT_BREACHING)
+                    .build();
+        }
     }
 }

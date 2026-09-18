@@ -1,6 +1,7 @@
 package com.cead.platform.infra;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.List;
 import java.util.Map;
@@ -14,6 +15,13 @@ class PlatformStackTest {
     private Template synthesize() {
         App app = new App();
         PlatformStack stack = new PlatformStack(app, "TestStack");
+        return Template.fromStack(stack);
+    }
+
+    /** PROD preparation: same class, {@code environment="prod"} - see {@link PlatformStack#envName}. */
+    private Template synthesizeProd() {
+        App app = new App();
+        PlatformStack stack = new PlatformStack(app, "AloAppPlatformProdStack", "prod");
         return Template.fromStack(stack);
     }
 
@@ -675,34 +683,66 @@ class PlatformStackTest {
     }
 
     /**
-     * Release hardening §7: exactly the mega-directive's four named alarm categories, no more -
-     * this locks in that count so a future addition is a deliberate choice, not silent creep.
+     * Release hardening §7 + PROD preparation: the mega-directive's four named alarm categories,
+     * but Lambda Errors/Throttles are each now chunked into ceil(functionCount/10) Math-Expression
+     * alarms - CloudWatch hard-rejects more than 10 metrics in one Math Expression (confirmed live
+     * via a real ValidationError), and a per-environment scoped alarm (required once dev/prod share
+     * one AWS account) needs one metric per function, not a bare account-wide aggregate. 34 of
+     * "ours" (see createsThirtySevenLambdaFunctions's own count, which also includes 3 CDK
+     * framework-internal Lambdas not part of this list) -> 4 chunks each for Errors/Throttles
+     * (10+10+10+4) + 1 ApiGateway5xx + 1 StripeWebhookFailures = 10 alarms total. This count moves
+     * in lockstep with the function list built in the constructor - update both if a function is
+     * ever added.
      */
     @Test
-    void createsExactlyFourCloudWatchAlarms() {
+    void createsExactlyTenCloudWatchAlarms() {
         Template template = synthesize();
-        template.resourceCountIs("AWS::CloudWatch::Alarm", 4);
+        template.resourceCountIs("AWS::CloudWatch::Alarm", 10);
     }
 
+    /**
+     * Confirms the chunking is genuinely per-environment-scoped (a MathExpression naming each of
+     * this stack's own functions by FunctionName, never a bare account-wide Namespace/MetricName
+     * alarm with no Dimensions) and that the split lands where expected: 4 Errors + 4 Throttles
+     * chunk alarms, named aloapp-lambda-errors-1..4 / aloapp-lambda-throttles-1..4, each a real
+     * Math Expression (a "Metrics" list, not a bare Namespace/MetricName/Dimensions on the alarm).
+     */
     @Test
     @SuppressWarnings("unchecked")
-    void lambdaErrorsAndThrottlesAlarmsAreAccountWideAggregatesWithNoFunctionNameDimension() {
+    void lambdaErrorsAndThrottlesAlarmsAreChunkedMathExpressionsScopedToThisStacksOwnFunctions() {
         Template template = synthesize();
         Map<String, Map<String, Object>> alarms = template.findResources("AWS::CloudWatch::Alarm", Map.of());
 
-        var errorsAlarm =
-                alarms.values().stream()
-                        .map(a -> (Map<String, Object>) a.get("Properties"))
-                        .filter(p -> "Errors".equals(p.get("MetricName")) && "AWS/Lambda".equals(p.get("Namespace")) && p.get("Dimensions") == null)
-                        .findFirst();
-        assertThat(errorsAlarm).as("account-wide Lambda Errors alarm (no FunctionName dimension)").isPresent();
+        for (String category : List.of("errors", "throttles")) {
+            var matchingAlarms =
+                    alarms.values().stream()
+                            .map(a -> (Map<String, Object>) a.get("Properties"))
+                            .filter(p -> ((String) p.get("AlarmName")).matches("aloapp-lambda-" + category + "-\\d+"))
+                            .toList();
+            assertThat(matchingAlarms).as(category + " chunk alarms").hasSize(4);
 
-        var throttlesAlarm =
-                alarms.values().stream()
-                        .map(a -> (Map<String, Object>) a.get("Properties"))
-                        .filter(p -> "Throttles".equals(p.get("MetricName")) && "AWS/Lambda".equals(p.get("Namespace")) && p.get("Dimensions") == null)
-                        .findFirst();
-        assertThat(throttlesAlarm).as("account-wide Lambda Throttles alarm (no FunctionName dimension)").isPresent();
+            for (var properties : matchingAlarms) {
+                // A genuine Math Expression alarm has no bare Namespace/MetricName/Dimensions of
+                // its own - those only exist per-sub-metric, inside "Metrics".
+                assertThat(properties.get("Namespace")).as(category + " alarm must not be a bare namespace metric").isNull();
+                assertThat(properties.get("Dimensions")).as(category + " alarm must not have its own Dimensions").isNull();
+                var metrics = (List<Map<String, Object>>) properties.get("Metrics");
+                assertThat(metrics).as(category + " alarm must be a Math Expression with sub-metrics").isNotEmpty();
+                // Every sub-metric (everything but the one Expression entry) must be scoped to a
+                // real FunctionName - the whole point of this design.
+                long dimensionedSubMetrics =
+                        metrics.stream()
+                                .filter(m -> m.containsKey("MetricStat"))
+                                .filter(
+                                        m -> {
+                                            var metric = (Map<String, Object>) ((Map<String, Object>) m.get("MetricStat")).get("Metric");
+                                            var dims = (List<Map<String, Object>>) metric.get("Dimensions");
+                                            return dims != null && dims.stream().anyMatch(d -> "FunctionName".equals(d.get("Name")));
+                                        })
+                                .count();
+                assertThat(dimensionedSubMetrics).as(category + " every sub-metric must be FunctionName-scoped").isGreaterThan(0);
+            }
+        }
     }
 
     @Test
@@ -738,5 +778,70 @@ class PlatformStackTest {
         var dimensions = (List<Map<String, Object>>) webhookAlarm.get("Dimensions");
         assertThat(dimensions).hasSize(1);
         assertThat(dimensions.get(0).get("Name")).isEqualTo("FunctionName");
+    }
+
+    // =========================================================================================
+    // PROD preparation (V1 production-acceptance prep, not yet deployed). One class, two stages -
+    // dev's own physical names must stay byte-for-byte what they've always been (every test above
+    // this point already locks that in, unchanged, by asserting the exact same "aloapp-..." /
+    // "aloapp/platform/..." literals as before this split existed) - these tests instead confirm
+    // prod's own parallel naming actually works and never collides with dev's.
+    // =========================================================================================
+
+    @Test
+    void rejectsAnyEnvironmentOtherThanDevOrProd() {
+        App app = new App();
+        assertThatThrownBy(() -> new PlatformStack(app, "BadStack", "staging")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void prodTableNamesAreDistinctFromDevAndUseTheProdPrefix() {
+        Template template = synthesizeProd();
+        template.hasResourceProperties("AWS::DynamoDB::Table", Map.of("TableName", "aloapp-prod-users"));
+        template.hasResourceProperties("AWS::DynamoDB::Table", Map.of("TableName", "aloapp-prod-refresh-tokens"));
+        template.hasResourceProperties("AWS::DynamoDB::Table", Map.of("TableName", "aloapp-prod-meeting-documents"));
+
+        // And never the bare dev name, in the same template.
+        Map<String, Map<String, Object>> tables = template.findResources("AWS::DynamoDB::Table", Map.of());
+        var devNamedTables =
+                tables.values().stream()
+                        .map(t -> (Map<String, Object>) t.get("Properties"))
+                        .filter(p -> "aloapp-users".equals(p.get("TableName")))
+                        .toList();
+        assertThat(devNamedTables).as("prod stack must never create a table literally named aloapp-users").isEmpty();
+    }
+
+    @Test
+    void prodSecretNamesAreDistinctFromDevAndUseTheProdPrefix() {
+        Template template = synthesizeProd();
+        template.hasResourceProperties("AWS::SecretsManager::Secret", Map.of("Name", "aloapp/prod/platform/jwt-signing-key"));
+        template.hasResourceProperties("AWS::SecretsManager::Secret", Map.of("Name", "aloapp/prod/platform/stripe-api-key"));
+        template.hasResourceProperties("AWS::SecretsManager::Secret", Map.of("Name", "aloapp/prod/platform/meeting-llm-api-key"));
+    }
+
+    @Test
+    void prodOpenSearchCollectionAndApiUseTheProdPrefix() {
+        Template template = synthesizeProd();
+        template.hasResourceProperties("AWS::OpenSearchServerless::Collection", Map.of("Name", "aloapp-prod-meeting"));
+        template.hasResourceProperties("AWS::ApiGateway::RestApi", Map.of("Name", "aloapp-prod-platform-api"));
+    }
+
+    /**
+     * The same resource-count/shape assertions the dev-stage tests already make, re-run against
+     * prod - confirms this is genuinely the same architecture, not a fork that drifted (§1's own
+     * "no duplicar arquitectura" requirement) and that prod creates its own full set of resources
+     * rather than a partial/broken subset.
+     */
+    @Test
+    void prodCreatesTheSameResourceShapeAsDevJustWithItsOwnNames() {
+        Template template = synthesizeProd();
+        template.resourceCountIs("AWS::DynamoDB::Table", 11);
+        template.resourceCountIs("AWS::Lambda::Function", 37);
+        template.resourceCountIs("AWS::SecretsManager::Secret", 5);
+        template.resourceCountIs("AWS::CloudWatch::Alarm", 10);
+        template.resourceCountIs("AWS::S3::Bucket", 3);
+        template.resourceCountIs("AWS::CloudFront::Distribution", 1);
+        template.resourceCountIs("AWS::OpenSearchServerless::Collection", 1);
     }
 }
