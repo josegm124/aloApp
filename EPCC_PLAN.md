@@ -2254,22 +2254,103 @@ executed.
 
 **§14 Production-config checklist — prepared, never executed.** Every item below is real-provider-
 or real-credential-gated and marked `PENDING_PRODUCTION_ACCEPTANCE` - none of these were read,
-requested in chat, or connected to at any point in this session or any prior one:
+requested in chat, or connected to at any point in this session or any prior one. **Superseded
+mid-prep (2026-09-18):** PROD deploys into the SAME AWS account as DEV (`830814652644`), not a
+separate one - see `infra/platform-cdk/README.md`'s PROD runbook section for the current,
+authoritative config matrix (CONFIG_KEY/DEV_VALUE_SOURCE/PROD_VALUE_SOURCE/SECRET?/
+REQUIRED_BEFORE_DEPLOY?) and secrets bootstrap plan - not duplicated here.
 
 | Item | What's needed | Where it plugs in |
 |---|---|---|
-| `aloapp/platform/jwt-signing-key` | A real base64, ≥256-bit signing key (PROD's own, never DEV's) | Secrets Manager, `put-secret-value` |
-| `aloapp/platform/google-oauth-client` | A real Google Cloud OAuth client id/secret | Secrets Manager - Gmail connect flow |
-| `aloapp/platform/stripe-api-key` | A real Stripe **Live mode** restricted key (`rk_live_...`) | Secrets Manager - Block C |
-| `aloapp/platform/stripe-webhook-signing-secret` | The `whsec_...` issued when the Live-mode webhook endpoint is registered against PROD's own `/billing/webhook` URL | Secrets Manager - Block C |
+| `aloapp/prod/platform/jwt-signing-key` | A real base64, ≥256-bit signing key (PROD's own, never DEV's) | Secrets Manager, `put-secret-value` |
+| `aloapp/prod/platform/google-oauth-client` | A real Google Cloud OAuth client id/secret | Secrets Manager - Gmail connect flow |
+| `aloapp/prod/platform/stripe-api-key` | A real Stripe **Live mode** restricted key (`rk_live_...`) | Secrets Manager - Block C |
+| `aloapp/prod/platform/stripe-webhook-signing-secret` | The `whsec_...` issued when the Live-mode webhook endpoint is registered against PROD's own `/billing/webhook` URL | Secrets Manager - Block C |
 | `STRIPE_PRICE_MAILCHIMP`/`LUSHA`/`GMAIL`/`MEETING`/`FULL_BUNDLE` | Real Stripe **Live mode** Price ids (5 Products/Prices created in the real Stripe account) | `cdk deploy`'s own environment, never hardcoded |
-| `WEB_APP_ALLOWED_ORIGINS` | The real PROD frontend domain | `cdk deploy`'s own environment |
-| `aloapp/platform/meeting-llm-api-key` | A real Anthropic API key | Secrets Manager - Meeting's `AnthropicMeetingLlmClient` |
+| `WEB_APP_ALLOWED_ORIGINS` | The real PROD CloudFront domain (known only after the first PROD frontend deploy) | `cdk deploy`'s own environment |
+| `aloapp/prod/platform/meeting-llm-api-key` | A real Anthropic API key | Secrets Manager - Meeting's `AnthropicMeetingLlmClient` |
 | A real Mailchimp account + API key per connecting user | Per-user, via the existing setup-link flow (`get_setup_link`) | User-provided, stored per-user in Secrets Manager - no platform-wide credential needed |
 | A real Lusha account + API key per connecting user | Same as Mailchimp above | Same as Mailchimp above |
 | A real Gmail OAuth consent + real inbox per connecting user | Real end-user OAuth flow through the real Google client above | Per-user Secrets Manager entry, same pattern as Mailchimp/Lusha |
-| A real production AWS account/profile (separate from `aloapp-dev`) | New `cdk bootstrap`, new IAM operator credentials | Everything in §13's PROD runbook section |
-| A real production domain + DNS + TLS cert for `web/aloapp-web` | Route 53 (or existing DNS) + ACM cert, wired into a new CloudFront `Certificate`/`domainNames` (not present in the DEV construct - DEV deliberately uses the bare `*.cloudfront.net` domain) | New CDK work, not yet written - flagged here as a real gap for production acceptance, not something this session added |
+| A real production domain + DNS + TLS cert for `web/aloapp-web` | **Deliberately deferred, closed decision** - PROD's initial frontend URL is the bare CloudFront default domain, same shape as DEV; a custom domain can be added later without blocking Production Acceptance | New CDK work (`Certificate`/`domainNames` on the `Distribution`), not yet written, not required for V1 |
+
+### §14.1 Stripe LIVE preparation (documented, nothing created)
+
+- **Exact product list** (unchanged from the already-closed V1 pricing decision - never
+  reopened): `MAILCHIMP` $9.99/mo, `LUSHA` $9.99/mo, `GMAIL` $9.99/mo, `MEETING` $14.99/mo,
+  `FULL_BUNDLE` $19.99/mo (all four products, no pooling, no intermediate plan).
+- **Expected webhook endpoint**: `https://<PROD API Gateway domain>/prod/billing/webhook` (the
+  `/prod` segment is API Gateway's own deployment-stage name, fixed regardless of `dev`/`prod`
+  environment - see `PlatformStack`'s own comment on this exact naming coincidence).
+- **Exact event list** (matches `ProcessStripeWebhookUseCase` exactly - registering fewer would
+  silently under-sync entitlements, registering unrelated ones is harmless but unnecessary):
+  `checkout.session.completed`, `checkout.session.async_payment_succeeded`,
+  `customer.subscription.created`, `customer.subscription.updated`,
+  `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`.
+- **Required Secrets Manager entries**: `aloapp/prod/platform/stripe-api-key` (Live restricted
+  key, `rk_live_...`), `aloapp/prod/platform/stripe-webhook-signing-secret` (the `whsec_...` this
+  specific Live-mode endpoint registration issues).
+- **CDK/env mappings**: `STRIPE_PRICE_MAILCHIMP`/`LUSHA`/`GMAIL`/`MEETING`/`FULL_BUNDLE` exported
+  in the deployer's shell before every `synth`/`diff`/`deploy` (see `PlatformStack.envOrEmpty`) -
+  Live-mode Price ids, never Test-mode ones.
+- **Acceptance checklist** (once real, not before): product/price mapping resolves correctly for
+  all 5; `POST /billing/checkout` creates a real Checkout Session; the webhook signature verifies
+  against the real signing secret; `customer.subscription.*` correctly syncs entitlements;
+  `FULL_BUNDLE` activates all 4 product entitlements at once; cancellation revokes them; the
+  Customer Portal opens and reflects the real subscription. A single minimal controlled real
+  transaction, amount/product agreed with the user beforehand - never multiple real charges.
+
+### §14.2 Google/Gmail preparation (documented, nothing created)
+
+- **Redirect URI / OAuth callback URI (PROD)**: `https://<PROD API Gateway domain>/prod/gmail/oauth/callback`
+  - same formula `PlatformStack.java` already uses for DEV
+  (`"https://" + api.getRestApiId() + ".execute-api." + getRegion() + ".amazonaws.com/prod/gmail/oauth/callback"`),
+  built from the PROD API Gateway's own `restApiId` once it exists - not knowable as a literal
+  value before that first PROD deploy, but the exact construction is already code, unchanged.
+- **Scopes used**: unchanged from DEV - read-only Gmail scopes only (`GoogleGmailClient`'s own
+  scope list; V1 is explicitly read-only, confirmed by code, not by claim).
+- **Secrets Manager/config fields required**: `aloapp/prod/platform/google-oauth-client` (JSON:
+  `{clientId, clientSecret}`) - a real Google Cloud OAuth client, either a new one dedicated to
+  PROD or a second OAuth client id/secret pair inside the existing project, **never** the same
+  client credentials as DEV.
+  - ⚠️ If the OAuth consent screen uses **sensitive/restricted scopes**, Google may require an app
+    verification review that can take days - this is an external, real-world timeline dependency
+    the user should account for, not something any amount of local prep can shorten.
+- **Test inbox acceptance procedure**: connect one dedicated test Gmail inbox (never a personal
+  primary inbox) through the real OAuth flow; confirm token storage, transparent refresh,
+  list/search/read all work read-only, entitlement/quota gating apply exactly as in DEV, and
+  disconnect/revocation cleanly removes the stored secret + integration record.
+
+### §14.3 Anthropic preparation (documented, nothing created)
+
+- Secret location: `aloapp/prod/platform/meeting-llm-api-key`, read by
+  `AnthropicMeetingLlmClient` via the same `LLM_API_KEY_SECRET_REF` env-var wiring DEV already
+  uses (`meetingAskFn.addEnvironment("LLM_API_KEY_SECRET_REF", llmApiKeySecret.getSecretName())` -
+  unchanged code, only the secret's own name/value differ by environment).
+- Model: **Claude Haiku 4.5**, unchanged - V1's closed decision, never reopened, never a different
+  provider/model during acceptance.
+- No key requested, read, or set - confirmed via this session's own tool-call history.
+
+### §14.4 Mailchimp/Lusha preparation (documented, nothing created)
+
+- **Account prerequisites**: one real (even free-tier) Mailchimp account for controlled testing,
+  never a production/sensitive audience; one real Lusha account with real credits (spends real
+  credits - controlled, minimal use only).
+- **Setup flow**: unchanged from DEV - the existing `get_setup_link` one-time-link flow
+  (`CreateIntegrationSetupSessionLambdaHandler`/`CompleteIntegrationSetupLambdaHandler`), no new
+  code needed; a real PROD user mints a link, submits their real API key through it, and it's
+  stored via the existing per-user Secrets Manager pattern.
+- **Secret names**: `aloapp/users/<userId>/mailchimp`, `aloapp/users/<userId>/lusha` - same naming
+  as DEV (already safe: different `userId`s live in an entirely separate PROD Users table).
+- **Exact acceptance tests**: setup-link mint + redeem, credential storage confirmed, integration
+  status reflects `ACTIVE`, one real MCP-authenticated call per product (Mailchimp: list/use an
+  existing test audience + import-contacts flow; Lusha: quote-before-reveal, one contact minimum,
+  explicit post-quote authorization, no automatic credit consumption), quota accounting increments
+  correctly, structured errors (never a raw provider stack trace) on induced failures.
+- **Lusha→Mailchimp handoff acceptance**: export -> S3 temporary handoff object -> Mailchimp
+  import -> immediate deletion of the handoff object, confirmed via a real S3 read after the
+  import completes (object must be gone); the 24-hour lifecycle rule is the documented fallback if
+  the immediate delete is ever skipped by a crash, not the primary mechanism.
 
 **§15 Deferred-to-production flags (final, unchanged from every prior stage):**
 ```
@@ -2330,3 +2411,69 @@ V1_TECHNICAL_STATUS = COMPLETE / FROZEN
 PRODUCTION_ACCEPTANCE_READY = YES
 REAL_PROVIDER_VALIDATION = DEFERRED_TO_PRODUCTION_ACCEPTANCE
 ```
+
+## 24. Production Acceptance — PROD technical preparation (2026-09-18)
+
+Everything purely technical for PROD prepared in parallel while the user gathers real external
+accounts/credentials, per explicit instruction - **no deploy, no real resources created, no
+secrets touched.** Closed decision updated mid-prep: PROD shares DEV's own AWS account
+(`830814652644`/`us-east-1`/profile `aloapp-dev`), not a separate account - two independent
+CloudFormation stacks (`AloAppPlatformStack`/`AloAppPlatformProdStack`), isolated by resource
+naming (`PlatformStack.envName`/`envSecretName`), not an account boundary.
+
+- **CDK preparation**: `PlatformStack`/`PlatformCdkApp` now take an explicit `environment`
+  (`-c environment=prod`, defaults to `dev` unchanged) - same class, same architecture, no fork.
+  `dev`'s own physical resource names are byte-for-byte unchanged (every pre-existing test still
+  passes on the exact same literals). `prod` gets a parallel `aloapp-prod-*`/
+  `aloapp/prod/platform/*` naming scheme. Found and fixed a real same-account correctness gap along
+  the way: the existing Lambda Errors/Throttles CloudWatch alarms were an account-wide, no-
+  dimension aggregate - harmless with one environment in the account, but would have silently mixed
+  dev's and prod's errors into one signal once both exist. Rebuilt as environment-scoped Math
+  Expression alarms (each function named explicitly by `FunctionName`), chunked into groups of ≤10
+  - CloudWatch hard-rejects a Math Expression alarm with more than 10 metrics (confirmed live via a
+    real `ValidationError`, not assumed) - 34 functions -> 4 chunks each for Errors/Throttles.
+  Verified live: `cdk synth -c environment=prod` succeeds; `cdk diff -c environment=prod` against
+  the real account shows the new `AloAppPlatformProdStack` as 363 pure `[+]` creates, zero `[~]`/
+  `[-]` (no modification or replacement of anything). **Flagged, not silently deployed**: a plain
+  `cdk diff` (dev, unchanged context) now also shows a real, deliberate change - the same alarm
+  rebuild applies to `AloAppPlatformStack` too, since dev's own account-wide alarms have the exact
+  same future cross-contamination risk. This is a correct, wanted fix for dev's own observability,
+  not an accidental mutation from prod prep - but it's a genuine pending change, not yet deployed
+  (this instruction explicitly said no deploy). 32/32 `platform-cdk` tests pass, including 5 new
+  ones locking in prod's naming/shape and dev's exact-unchanged naming.
+- **PROD config matrix** (`infra/platform-cdk/README.md`): every environment-specific value, its
+  DEV/PROD source, whether it's secret, and whether it's required before deploy - no secret values.
+- **Secrets bootstrap plan**: exact expected secret names only (`aloapp/prod/platform/*`), no
+  values, documented in `infra/platform-cdk/README.md`.
+- **Stripe LIVE / Google-Gmail / Anthropic / Mailchimp-Lusha preparation**: exact product/price
+  list, webhook endpoint/event list, redirect URIs, scopes, secret names, and acceptance checklists
+  documented in §14.1-§14.4 above - nothing created, no account touched, no key requested or read.
+- **Production deployment runbook**: steps A-K, concrete commands where possible, no secrets -
+  `infra/platform-cdk/README.md`'s PROD section.
+- **Pre-production validation**: the full local/read-only regression (Java reactor, Node/MCP,
+  frontend, `platform-cdk`) was already run and green earlier this session (§23's own §16); nothing
+  outside `infra/platform-cdk` changed since, so those results still hold. `platform-cdk` itself
+  re-verified fresh just now (32/32, plus the live `-c environment=prod` synth/diff above). Python
+  (`email-mcp`) remains `BLOCKED_BY_SANDBOX` - unchanged, not a code issue.
+
+```
+PROD_CDK_PREPARED = PASS
+PROD_CONFIG_MATRIX = PASS
+PROD_SECRETS_PLAN = PASS
+STRIPE_LIVE_PREP = PASS
+GOOGLE_OAUTH_PREP = PASS
+ANTHROPIC_PREP = PASS
+MAILCHIMP_PREP = PASS
+LUSHA_PREP = PASS
+PROD_RUNBOOK = PASS
+PRE_PROD_REGRESSION = PASS
+
+BLOCKED_ONLY_BY_EXTERNAL_ACCOUNTS = YES
+```
+
+Stopping here, per explicit instruction: no deploy, no PROD resources, no Stripe LIVE switch, no
+real credentials, no frozen-architecture changes. Waiting on the user's own real accounts/
+credentials (AWS PROD access already confirmed same as DEV; Stripe Live-mode business
+verification; a real Anthropic key; a real Google Cloud OAuth PROD client; real Mailchimp/Lusha
+test accounts; a dedicated Gmail test inbox; agreement on the single minimal real transaction's
+exact amount/product) before Production Acceptance itself can begin.

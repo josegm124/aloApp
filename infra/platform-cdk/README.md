@@ -281,16 +281,127 @@ CD/auto-rollback pipeline exists - see `ci.yml`'s own comment on why).
 
 ### PROD (does not exist yet - nothing here has ever been executed)
 
-Same procedure as DEV above, against a separate AWS account/profile/region, with these differences:
+**Closed decision (updated mid-prep, 2026-09-18):** an earlier draft of this section said "a
+separate AWS account" - that was revised. `dev` and `prod` deploy into the **same** AWS account/
+region/profile (`830814652644`/`us-east-1`/`aloapp-dev`) as two fully independent CloudFormation
+stacks, isolated by resource naming, not an account boundary - see `PlatformStack`'s own top-of-
+class javadoc for exactly how (`envName`/`envSecretName`, `-c environment=prod` context).
 
-- A separate `cdk bootstrap` against the PROD account (never reuse DEV's `CDKToolkit`).
-- Every placeholder secret (`jwt-signing-key`, `google-oauth-client`, `stripe-api-key`,
-  `stripe-webhook-signing-secret`, `meeting-llm-api-key`) gets its own real PROD value via
-  `put-secret-value` - never copied from DEV (a leaked DEV credential must never become a PROD
-  credential too).
-- `STRIPE_PRICE_*` point at PROD Stripe Price ids (`price_...` from Stripe **Live mode**, not Test
-  mode) - see §14's production-config checklist for the full list of what's real-provider-gated.
-- `WEB_APP_ALLOWED_ORIGINS` points at the real PROD frontend domain, never `localhost` or the DEV
-  CloudFront domain.
-- See §14 (`EPCC_PLAN.md`) for the full, never-yet-executed production-readiness checklist this
-  runbook assumes is already satisfied before step 1 above ever runs against a PROD account.
+#### PROD config matrix
+
+Every environment-specific value, where it comes from in each environment, and whether it's
+secret. **No secret value is ever written below - only where it lives and how it's set.**
+
+| CONFIG_KEY | DEV_VALUE_SOURCE | PROD_VALUE_SOURCE | SECRET? | REQUIRED_BEFORE_DEPLOY? |
+|---|---|---|---|---|
+| AWS account | `830814652644` (profile `aloapp-dev`) | **same** `830814652644`, same profile | No | Already exists |
+| AWS region | `us-east-1` | `us-east-1` (same, by decision) | No | Already exists |
+| CDK stack id | `AloAppPlatformStack` (default, no `-c environment`) | `AloAppPlatformProdStack` (`-c environment=prod`) | No | Yes - CDK context flag |
+| DynamoDB table names | `aloapp-<x>` (unchanged, literal) | `aloapp-prod-<x>` (`PlatformStack.envName`) | No | Automatic - no action needed |
+| Secrets Manager secret names | `aloapp/platform/<x>` | `aloapp/prod/platform/<x>` (`PlatformStack.envSecretName`) | Names: No. Values: Yes | Automatic naming; **values** required before real traffic |
+| OpenSearch collection/policy names | `aloapp-meeting*` | `aloapp-prod-meeting*` | No | Automatic |
+| API Gateway name | `aloapp-platform-api` | `aloapp-prod-platform-api` | No | Automatic |
+| CloudWatch alarm names | `aloapp-lambda-errors-N`/etc. | `aloapp-prod-lambda-errors-N`/etc. | No | Automatic |
+| S3/CloudFront physical names | CloudFormation-auto-generated, includes stack name | Same mechanism, different stack name -> different name automatically | No | Automatic |
+| `jwt-signing-key` secret **value** | Set via `put-secret-value` (Stage 1/2) | Its own independent real value, **never** copied from DEV | Yes | Yes - §3 below |
+| `google-oauth-client` secret **value** | DEV Google Cloud OAuth client id/secret | Separate PROD Google Cloud OAuth client id/secret (own project or own OAuth client) | Yes | Yes - §5 below |
+| `stripe-api-key` secret **value** | Stripe **Test mode** restricted key | Stripe **Live mode** restricted key | Yes | Yes - §4 below |
+| `stripe-webhook-signing-secret` **value** | Test-mode webhook's `whsec_...` | Live-mode webhook's own `whsec_...` (a different value even for the same endpoint URL) | Yes | Yes - §4 below |
+| `meeting-llm-api-key` secret **value** | Still the original CDK placeholder (never a real key) | A real Anthropic key | Yes | Yes - §6 below |
+| `STRIPE_PRICE_MAILCHIMP`/`LUSHA`/`GMAIL`/`MEETING`/`FULL_BUNDLE` | Test-mode Price ids, exported in the deployer's shell before every synth/diff/deploy | Live-mode Price ids, same export mechanism, different shell session/values | No (Price ids aren't secret) | Yes - every synth/diff/deploy |
+| `WEB_APP_ALLOWED_ORIGINS` | `http://localhost:5174,https://d3q9t1y1x7sqij.cloudfront.net` | The PROD CloudFront domain (known only after the first PROD frontend deploy - see runbook step G) | No | Yes - every synth/diff/deploy touching billing Lambdas |
+| Frontend API base URL (`VITE_API_BASE_URL`) | Defaults in-code to the live DEV API Gateway URL | Must be overridden at PROD frontend build time to the PROD API Gateway URL | No | Yes - PROD frontend build (step G) |
+| Mailchimp/Lusha per-user provider secrets (`aloapp/users/<userId>/...`) | Written at runtime via each product's own setup-link/connect flow | Same mechanism, same naming - already environment-safe by construction (a PROD `userId` never collides with a DEV one, different Users table entirely) | Yes (per-user) | No code change needed - already correct |
+
+#### Secrets bootstrap plan (§3) - exact names, never values
+
+The user creates/sets these via `aws secretsmanager put-secret-value` (or Console) once real PROD
+credentials exist. **This session never reads, requests, or sets any of these values** - only the
+exact expected names are documented here, matching `PlatformStack.envSecretName`'s own output:
+
+```
+aloapp/prod/platform/jwt-signing-key
+aloapp/prod/platform/google-oauth-client
+aloapp/prod/platform/stripe-api-key
+aloapp/prod/platform/stripe-webhook-signing-secret
+aloapp/prod/platform/meeting-llm-api-key
+```
+
+None of these reuse a DEV secret name or value. Per-user provider secrets
+(`aloapp/users/<userId>/mailchimp`, `.../gmail/<email>`, etc.) need no bootstrap step - they're
+created automatically by each product's own connect/setup flow the first time a real PROD user
+connects a real provider account, using the exact same code path DEV already uses (no PROD-specific
+per-user secret naming was introduced - the `userId` itself already provides the isolation, since
+PROD's Users table is entirely separate from DEV's).
+
+To create a placeholder-holding secret before its real value is known (matching how every one of
+these secrets already exists in DEV), `cdk deploy` itself creates each `Secret` construct with a
+CDK-generated placeholder - no separate bootstrap command is needed for secret *creation*, only for
+setting the *real value* once available:
+
+```bash
+# Run once per secret, only once its real value is ready - never with a placeholder/fake value:
+aws secretsmanager put-secret-value --secret-id aloapp/prod/platform/jwt-signing-key --secret-string '<value never typed in chat or committed>'
+```
+
+#### Production deployment runbook (§8) - executable order
+
+Every command below is safe to read; **none has been run against a PROD account** (none exists
+yet). Steps A-C are prerequisites only this session's operator can complete (real accounts/
+credentials); D onward are the same mechanical steps already proven working for DEV, just with
+`-c environment=prod`.
+
+```bash
+# A. Nothing to create - PROD uses the SAME AWS account/profile as DEV (closed decision).
+#    Confirm the profile still resolves to the right account before proceeding:
+aws sts get-caller-identity --profile aloapp-dev   # expect Account: 830814652644
+
+# B. Bootstrap CDK for PROD - actually a no-op: the account is already bootstrapped (same account
+#    as DEV, one CDKToolkit serves both stacks). Read-only check, not a mutation:
+aws cloudformation describe-stacks --stack-name CDKToolkit --profile aloapp-dev --region us-east-1
+
+# C. Configure secrets - see the Secrets bootstrap plan above. Do this AFTER step F's first deploy
+#    (the Secret constructs must exist before put-secret-value can target them), using each
+#    provider's own real value once ready (§3-§7 below for exactly what's needed from where).
+
+# D. Build every Lambda jar + the frontend (identical to DEV - see the DEV section above).
+
+# E. Export PROD's own env vars (never DEV's) before every synth/diff/deploy:
+export AWS_PROFILE=aloapp-dev AWS_REGION=us-east-1
+export STRIPE_PRICE_MAILCHIMP=<PROD Live-mode Price id>
+export STRIPE_PRICE_LUSHA=<PROD Live-mode Price id>
+export STRIPE_PRICE_GMAIL=<PROD Live-mode Price id>
+export STRIPE_PRICE_MEETING=<PROD Live-mode Price id>
+export STRIPE_PRICE_FULL_BUNDLE=<PROD Live-mode Price id>
+export WEB_APP_ALLOWED_ORIGINS=<PROD CloudFront domain, once known from step G's first run>
+
+# F. Test, synth, diff, deploy the backend - -c environment=prod on every command:
+mvn test    # from infra/platform-cdk
+npx aws-cdk@2.1141.0 synth --app "mvn -e -q compile exec:java" -c environment=prod
+npx aws-cdk@2.1141.0 diff --app "mvn -e -q compile exec:java" -c environment=prod
+# Read every line. Expect ONLY [+] creates for a first deploy - any [~]/[-] on anything whose name
+# does NOT start with "AloAppPlatformProdStack"/"aloapp-prod-" means something is wrong; stop.
+npx aws-cdk@2.1141.0 deploy --app "mvn -e -q compile exec:java" -c environment=prod --outputs-file cdk-outputs-prod.json
+
+# G. Deploy the frontend - already part of the same stack/deploy above (WebAppDeployment), but the
+#    PROD CloudFront domain is only known AFTER this first deploy completes - read it back:
+aws cloudformation describe-stacks --stack-name AloAppPlatformProdStack --profile aloapp-dev --region us-east-1 --query "Stacks[0].Outputs"
+# Then re-export WEB_APP_ALLOWED_ORIGINS (step E) with that real domain and redeploy (step F) so
+# checkout/portal redirects from the real PROD frontend aren't rejected.
+
+# H. Configure the Stripe LIVE webhook (§4) - register https://<PROD API Gateway domain>/prod/billing/webhook
+#    in the Stripe Dashboard (Live mode), subscribed to exactly the event list in §4, then
+#    put-secret-value the resulting whsec_... into aloapp/prod/platform/stripe-webhook-signing-secret.
+
+# I. Provider setup (§5-§7) - Google OAuth PROD client, Anthropic key, Mailchimp/Lusha test
+#    accounts - each documented below, none created by this session.
+
+# J. Production acceptance - the full validation sequence in the original mega-directive (Stripe
+#    LIVE checkout, real provider calls, full E2E, failure paths, observability, security, cost,
+#    rollback readiness, cleanup, final regression) - not run until every prerequisite above is
+#    real and confirmed.
+
+# K. Rollback - same mechanism as DEV's own rollback note above (CloudFormation's own rollback on
+#    a failed update; a bad-but-successful deploy is fixed by redeploying a known-good commit, not
+#    reverted) - scoped to AloAppPlatformProdStack only, never touches AloAppPlatformStack.
+```
