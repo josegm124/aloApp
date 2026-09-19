@@ -62,6 +62,7 @@ import software.amazon.awscdk.services.s3.deployment.BucketDeployment;
 import software.amazon.awscdk.services.s3.deployment.Source;
 import software.amazon.awscdk.services.s3.notifications.LambdaDestination;
 import software.amazon.awscdk.services.secretsmanager.Secret;
+import software.amazon.awscdk.services.secretsmanager.SecretStringGenerator;
 import software.constructs.Construct;
 
 /**
@@ -155,6 +156,21 @@ public class PlatformStack extends Stack {
         // Placeholder value only - the real 256-bit base64 key must be set post-deploy via
         // `aws secretsmanager put-secret-value` (D confirmed: AWS-managed KMS key, no CMK; this
         // construct never sets a KmsKeyId, so Secrets Manager applies its default).
+        //
+        // generateSecretString is deliberately constrained here (unlike the other 4 secrets below,
+        // which are read as opaque strings/JSON and never touch this) - real bug found on the first
+        // PROD deploy attempt: JwtAccessTokenService decodes this value with Base64.getDecoder() in
+        // its constructor, eagerly, at every Lambda cold start (not lazily on first real request).
+        // The unconstrained default GenerateSecretString: {} draws from CloudFormation's full
+        // printable-ASCII-punctuation pool, which includes characters (confirmed live: '~') that are
+        // not valid Base64 - crashing Lambda init with IllegalArgumentException before the real key
+        // is ever set. excludePunctuation(true) leaves only [A-Za-z0-9], a valid Base64 subset;
+        // passwordLength(44) is a multiple of 4 (clean Base64 grouping, no padding ambiguity) and
+        // decodes to 33 raw bytes (264 bits) - above JwtAccessTokenService's actual floor
+        // (io.jsonwebtoken.security.Keys.hmacShaKeyFor throws WeakKeyException below 256 bits/32
+        // bytes; this service's own HS256/384/512 selection depends on that call succeeding). Purely
+        // a placeholder-generation constraint - does not change what value ends up signing real
+        // tokens, which is still set post-deploy exactly as documented above.
         Secret jwtSigningKeySecret =
                 Secret.Builder.create(this, "JwtSigningKeySecret")
                         .secretName(envSecretName("jwt-signing-key"))
@@ -162,6 +178,8 @@ public class PlatformStack extends Stack {
                                 "F001/F002 access-token signing key (base64, >=256 bits). Placeholder value at"
                                         + " creation - set the real value with `aws secretsmanager put-secret-value`"
                                         + " before relying on this stack.")
+                        .generateSecretString(
+                                SecretStringGenerator.builder().excludePunctuation(true).passwordLength(44).build())
                         .build();
 
         // F004: the Google Cloud OAuth client's own id/secret - platform-wide (one per aloApp
