@@ -12,7 +12,43 @@ enforced by `mvn test` and cannot silently drift the way a comment can.
 Deliberately outside the root Maven reactor (its own `pom.xml`, own `mvn test`) - see that pom's
 description. Not part of `mvn clean install` from the repo root.
 
-## Status (current, 2026-09-17)
+## ⚠️ Status (current, 2026-10-16): NOTHING IS DEPLOYED - full AWS teardown
+
+Every status block below this one describes infrastructure that **no longer exists**. On
+2026-10-16 the owner tore down the whole platform to stop spend (budget alerts; no real customers,
+Stripe never had live subscribers). In account `830814652644` (profile `aloapp-dev`, us-east-1):
+
+- Deleted: `AloAppPlatformStack` (DEV) and `AloAppPlatformProdStack` (PROD) - every Lambda, API
+  Gateway, CloudFront distribution, OpenSearch Serverless collection and Lambda layer with them.
+- Deleted by hand afterwards (they were `RemovalPolicy.RETAIN`, so stack deletion left them): all
+  22 DynamoDB tables (`aloapp-*`, `aloapp-prod-*`), the 3 `MeetingDocumentsBucket` S3 buckets,
+  the 50 `/aws/lambda/AloAppPlatform*` log groups, the 3 `PlatformApiCloudWatchRole` IAM roles.
+- Secrets: the 10 stack-managed secrets went with the stacks; `aloapp/dev/e2e-user` and
+  `aloapp/users/<id>/mailchimp` were scheduled for deletion (7-day recovery window).
+- **Kept on purpose:** `CDKToolkit` (bootstrap stack - near-zero cost, so a redeploy needs no new
+  `cdk bootstrap`). Verify with `aws cloudformation list-stacks --profile aloapp-dev`.
+- **All data is gone** (users, subscriptions, usage, audit, Meeting documents). Not recoverable.
+
+### To bring it back
+
+The runbooks below ("Deployment runbook", DEV and PROD) are still the correct procedure - treat
+every redeploy as a **first deploy**:
+
+1. Build the `-aws.jar`s + frontend, export the env vars, `cdk diff` (expect only `[+]`), `cdk
+   deploy` - exactly as in the DEV/PROD runbooks.
+2. Every secret value must be re-entered with `put-secret-value` after the first deploy (names in
+   "Secrets bootstrap plan" and "Required manual configuration after a real deploy"): JWT signing
+   key, Google OAuth client, Stripe restricted key, Stripe webhook signing secret, Anthropic key.
+   No values were kept anywhere - get them again from each provider.
+3. API Gateway and CloudFront URLs will be **new**. Update everything that pointed at the old
+   ones: the Stripe webhook endpoint (Stripe Dashboard - the old registration now points at a
+   dead URL and should be deleted), Google OAuth redirect URIs, `WEB_APP_ALLOWED_ORIGINS`.
+   `cdk-outputs-prod.json`, if present locally, holds the old dead URLs - ignore it.
+4. `STRIPE_PRICE_*` ids can no longer be read back from a deployed Lambda - take them from the
+   Stripe Dashboard (Products).
+5. Meeting starts with an empty index - re-ingest documents.
+
+## Status (2026-09-17) - superseded, infrastructure since destroyed (see above)
 
 Everything below "Status (Stage 2...)" through Stage 4 is still accurate and unchanged. Since then,
 still against the same live `AloAppPlatformStack`:

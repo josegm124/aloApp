@@ -2690,3 +2690,36 @@ V1_FREEZE_READY = YES
 
 Both MCPs are now functionally frozen for V1. Any further change to either is scoped as a bug,
 security fix, production blocker, or V2 feature - not a V1 enhancement.
+
+---
+
+## Session: AWS teardown - ALL infrastructure destroyed (2026-10-16)
+
+### Summary
+Owner was getting AWS budget alerts ($8/month budget, $9.47 actual, partly offset by credits) for a
+platform they don't use. With explicit confirmation (whole platform, DEV + PROD; no real Stripe
+customers), everything was torn down in account `830814652644` (profile `aloapp-dev`, us-east-1).
+
+### What was deleted
+- CloudFormation: `AloAppPlatformStack` (DEV), `AloAppPlatformProdStack` (PROD) - all Lambdas
+  (~80), both API Gateways, both CloudFront distributions, both OpenSearch Serverless collections.
+- Retained-by-design resources, deleted by hand after the stacks: 22 DynamoDB tables, 3
+  `MeetingDocumentsBucket` S3 buckets (`--force`, contents lost), 50 Lambda log groups, 3
+  `PlatformApiCloudWatchRole` IAM roles.
+- Secrets: 10 stack-managed ones gone with the stacks; `aloapp/dev/e2e-user` and
+  `aloapp/users/<id>/mailchimp` scheduled for deletion (7-day recovery window).
+- Kept: `CDKToolkit` (bootstrap) only.
+- Verified afterwards: 0 tables, 0 buckets, 0 log groups, 0 roles, 0 active secrets, 0 Lambdas,
+  only `CDKToolkit` left.
+
+### Notes
+- Done via `aws` CLI run by the owner (`!` in Claude Code); Claude Code's permission classifier
+  blocked the agent from running the destructive commands itself, by design.
+- Before the teardown the 44 unpushed local commits on `main` were pushed, so the CDK app that
+  recreates everything is safe on GitHub.
+- No data was kept. Secret values were not exported.
+
+### Next session
+Nothing deployed. To redeploy: `infra/platform-cdk/README.md` → "Status (current, 2026-10-16)"
+→ "To bring it back" (first-deploy procedure, re-enter every secret, new URLs, re-register Stripe
+webhook, re-ingest Meeting documents).

@@ -2,6 +2,14 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## ⚠️ Current state (2026-10-16): nothing is deployed to AWS
+
+The whole AWS platform (DEV and PROD stacks plus all retained tables/buckets/logs/secrets) was torn
+down on 2026-10-16 to stop spend. Any doc in this repo that says something is "live" or "deployed"
+predates that. Only the `CDKToolkit` bootstrap stack remains. All data is gone. Before assuming
+anything exists in AWS, check it; to redeploy, start at `infra/platform-cdk/README.md` →
+"Status (current, 2026-10-16)" → "To bring it back".
+
 ## What this repo is
 
 Four independent product domains sharing one Git repo and one Maven reactor, each with its own MCP
